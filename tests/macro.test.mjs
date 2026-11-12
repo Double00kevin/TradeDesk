@@ -151,3 +151,24 @@ test('the reader: the nine quotes ride in the one request; the history rides the
   await step(4 * MIN); await step(3000); assert.ok(asked.minute.slice(11).includes('/CL'));
   r.stop();
 });
+
+test('a move too small to count is flat: under 0.02% for prices and half a hundredth of a percent for yields; both are settings', () => {
+  assert.deepEqual([BREADTH_DEFAULTS.macroMovePct, BREADTH_DEFAULTS.macroMoveYield], [0.02, 0.5]);
+  const s = normaliseBreadthSettings({ macroMovePct: 0, macroMoveYield: '1.26' }); assert.deepEqual([s.macroMovePct, s.macroMoveYield], [0, 1.26]);
+  const bad = normaliseBreadthSettings({ macroMovePct: 2, macroMoveYield: -1 }); assert.deepEqual([bad.macroMovePct, bad.macroMoveYield], [0.02, 0.5]);
+  // Seen live on 2026-11-12, 3:20 PM CT: the euro future down 0.01% over 15 minutes made a Headwind that was gone ten seconds later.
+  const now = ct(12, 18), m = market(OPEN + 60 * MIN); m.now = now; m.open = false; for (const q of Object.values(m.quotes)) q.t = now - 1000;
+  const set = (zn, eur) => { m.samples.ZN = [{ t: now - 16 * MIN, v: 105.390625 * (1 + zn / 100) }]; m.samples['6E'] = [{ t: now - 16 * MIN, v: 1.1063 * (1 + eur / 100) }]; return macroBoard(m); };
+  const small = set(0.05, 0.014); assert.deepEqual([row(small, 'yield10').now, row(small, 'dollar').now], [1, 0]); assert.equal(small.read.state, 'mixed');
+  assert.equal(small.words[0], 'Mixed: the 10-year yield is up today and rising over the last 15 minutes; the dollar is up today and flat.');
+  assert.equal(set(0.05, 0.02).read.state, 'headwind', 'a move that shows as 0.02% counts');
+  assert.equal(set(0.015, 0.05).read.state, 'mixed', 'one step of the note future (0.015%) is flat');
+  assert.equal(macroBoard({ ...set(0, 0) && m, movePct: 0 }).read.state, 'mixed'); set(0.05, 0.014); assert.equal(macroBoard({ ...m, movePct: 0 }).read.state, 'headwind', 'with the floor at 0 any move that shows counts');
+  // Oil follows the same floor; it never feeds the read.
+  m.samples.CL = [{ t: now - 16 * MIN, v: 88.62 * 1.0001 }]; assert.equal(row(macroBoard(m), 'oil').now, 0);
+  // Yields, in stock hours: 0.3 hundredths over 15 minutes is flat, 0.5 counts.
+  const at = OPEN + 60 * MIN + 30e3, y = step => row(macroBoard(market(at, { tnxStep: step })), 'yield10');
+  assert.equal(y(0.3 / 160).now, 0); near(y(0.3 / 160).recent, 0.3, 1e-6); assert.equal(y(0.5 / 160).now, 1); assert.equal(y(-0.5 / 160).now, -1);
+  assert.equal(row(macroBoard({ ...market(at, { tnxStep: 0.3 / 160 }), moveYield: 0 }), 'yield10').now, 1);
+  assert.equal(macroBoard(market(at, { tnxStep: 0.3 / 160 })).read.state, 'mixed');
+});

@@ -1,4 +1,4 @@
-// Watch panels: Regime, Anchors vs VWAP, Internals, Fear, Futures, Sectors, Themes and Macro. Each is its own panel and works alone; all four read the one
+// Watch panels: Regime, Anchors vs VWAP, Internals, Fear, Futures, Sectors, Themes and Macro. Each is its own panel and works alone; all read the one
 // breadth feed (breadth-feed.ts) and share one set of rule numbers, changed from any panel's settings button and saved by
 // the desk server. The rules and their starting values are Kevin's (VISION.md, "Breadth defaults"). The panels show reads
 // in coaching words; they never say what to do or what size to trade.
@@ -253,16 +253,18 @@ export const createThemesPanel = (ctx: DeskContext, state: any, doc: Document, t
 // Macro: rates, the dollar, commodities, bitcoin and credit, with one read in words. Rules: src/core/macro.mjs.
 export const MACRO_FIELDS: Field[] = [
   { key: 'macroMinutes', label: 'Rising or falling now: move over the last (minutes)', type: 'number', min: 1, max: 30, step: 1 },
+  { key: 'macroMovePct', label: 'A move smaller than this % over those minutes is flat', type: 'number', min: 0, max: 1, step: 0.01 },
+  { key: 'macroMoveYield', label: '…and for a yield, smaller than this many hundredths of a percent', type: 'number', min: 0, max: 10, step: 0.1 },
   { key: 'creditHygPct', label: 'Credit not confirming: junk bonds (HYG) down this % or more', type: 'number', min: 0.01, max: 5, step: 0.01 },
   { key: 'creditQqqPct', label: '…while QQQ is up this % or more', type: 'number', min: 0.01, max: 5, step: 0.01 },
 ];
 async function openMacroSettings(ctx: DeskContext, s: BreadthSnapshot | null, doc: Document) {
   if (!s?.settings) { toast('Settings open once the first numbers have arrived.', 'warn', doc); return; }
   const f = form(MACRO_FIELDS, s.settings, doc);
-  const body = h('div', { doc }, f.el, h('p', { class: 'form-hint', doc }, 'Headwind: the 10-year yield and the dollar are both up today and both rising over these minutes. Tailwind: both down and falling. Oil, gold and bitcoin are context only. The credit check runs in regular stock hours only.'));
+  const body = h('div', { doc }, f.el, h('p', { class: 'form-hint', doc }, 'Headwind: the 10-year yield and the dollar are both up today and both rising over these minutes. Tailwind: both down and falling. A move too small to count is flat, and flat gives Mixed (0 = any move counts). Oil, gold and bitcoin are context only. The credit check runs in regular stock hours only.'));
   const choice = await dialog('Macro panel settings', body, [{ id: 'save', label: 'Save', kind: 'primary' }, { id: 'reset', label: 'Reset to defaults', kind: 'outline' }, { id: 'close', label: 'Cancel' }], doc);
   if (choice === 'close') return;
-  try { await ctx.conn.request('breadth-settings', { settings: choice === 'reset' ? { macroMinutes: 15, creditHygPct: 0.1, creditQqqPct: 0.1 } : f.get() }); toast(choice === 'reset' ? 'Back to the default settings.' : 'Settings saved.', 'info', doc); }
+  try { await ctx.conn.request('breadth-settings', { settings: choice === 'reset' ? { macroMinutes: 15, macroMovePct: 0.02, macroMoveYield: 0.5, creditHygPct: 0.1, creditQqqPct: 0.1 } : f.get() }); toast(choice === 'reset' ? 'Back to the default settings.' : 'Settings saved.', 'info', doc); }
   catch (e) { toast('Settings not saved: ' + (e as Error).message, 'error', doc); }
 }
 const MACRO_DIGITS: Record<string, number> = { oil: 2, gold: 1, bitcoin: 0 };

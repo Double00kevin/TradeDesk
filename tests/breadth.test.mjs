@@ -10,7 +10,7 @@ const flat = (n, close, volume = 1000) => Array.from({ length: n }, (_, i) => ba
 const S = BREADTH_DEFAULTS;
 
 test('defaults are Kevin\'s numbers, and settings outside their limits fall back to them', () => {
-  assert.deepEqual({ ...S }, { smaDays: 20, openingRangeMinutes: 15, anchorsGreen: 5, anchorsRed: 2, nqWeight: 2, nqGreen: 6, nqRed: 3, lookbackMinutes: 15, staleSeconds: 20, futuresMinutes: 15, rotationMinutes: 15, macroMinutes: 15, creditHygPct: 0.1, creditQqqPct: 0.1 });
+  assert.deepEqual({ ...S }, { smaDays: 20, openingRangeMinutes: 15, anchorsGreen: 5, anchorsRed: 2, nqWeight: 2, nqGreen: 6, nqRed: 3, lookbackMinutes: 15, staleSeconds: 20, futuresMinutes: 15, rotationMinutes: 15, macroMinutes: 15, creditHygPct: 0.1, creditQqqPct: 0.1, macroMovePct: 0.02, macroMoveYield: 0.5 });
   assert.deepEqual(normaliseBreadthSettings(null), { ...S });
   assert.equal(normaliseBreadthSettings({ lookbackMinutes: 5 }).lookbackMinutes, 5);
   assert.equal(normaliseBreadthSettings({ lookbackMinutes: 500 }).lookbackMinutes, 15);

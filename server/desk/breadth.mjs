@@ -206,7 +206,7 @@ export class BreadthReader {
     const settleChangedAt = Object.fromEntries([...FUTURES, ...MACRO_ROOTS].map(r => [r, this.settle[r]?.at ?? null]));
     const funds = this.funds(), minute = { ...this.fundBars, ...this.minute }, daily = { ...this.fundDaily, ...this.daily };
     const board = (list, benchmark) => ({ ...rotationBoard({ now, open: state === 'open', funds: list, benchmark, quotes: this.quotes, minute, daily, minutes: s.settings.rotationMinutes, staleSeconds: s.settings.staleSeconds, feedStale: s.feedStale }), funds: list });
-    const macro = macroBoard({ now, open: state === 'open', quotes: this.quotes, minute, daily, samples: this.futSamples, settleChangedAt, minutes: s.settings.macroMinutes, creditHygPct: s.settings.creditHygPct, creditQqqPct: s.settings.creditQqqPct, staleSeconds: s.settings.staleSeconds, feedStale: s.feedStale });
+    const macro = macroBoard({ now, open: state === 'open', quotes: this.quotes, minute, daily, samples: this.futSamples, settleChangedAt, minutes: s.settings.macroMinutes, creditHygPct: s.settings.creditHygPct, creditQqqPct: s.settings.creditQqqPct, movePct: s.settings.macroMovePct, moveYield: s.settings.macroMoveYield, staleSeconds: s.settings.staleSeconds, feedStale: s.feedStale });
     return { ...s, macro, rotation: { sectors: board(funds.sectors, SECTOR_BENCHMARK), themes: board(funds.themes, THEME_BENCHMARK) }, futures: futuresBoard({ now, rth: state === 'open', quotes: this.quotes, samples: this.futSamples, frozen: this.frozen, settleChangedAt, rolled: this.rolled, minutes: s.settings.futuresMinutes, staleSeconds: s.settings.staleSeconds, feedStale: s.feedStale }) };
   }
   publish() {

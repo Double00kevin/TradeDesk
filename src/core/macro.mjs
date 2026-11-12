@@ -31,7 +31,9 @@ export function macroContractOf(key) {
 
 /** A direction is read from the number as the panel shows it: yields to a tenth of a hundredth, % moves to two decimals. A move too small to show is flat. */
 const shown = (v, digits) => v == null ? null : Math.round(v * 10 ** digits) / 10 ** digits || 0;
-const dir = (v, digits = 2) => { const x = shown(v, digits); return x == null ? null : x > 0 ? 1 : x < 0 ? -1 : 0; }, flip = v => v == null ? null : -v || 0;
+// `floor`: the smallest move that counts (the move over the last minutes only). Measured live on 2026-11-12: the 10-year note
+// future moves in steps of 0.015% and four in ten of its 15-minute moves were under 0.02%, so without a floor the read flickers.
+const dir = (v, digits = 2, floor = 0) => { const x = shown(v, digits); return x == null ? null : Math.abs(x) < floor - 1e-9 ? 0 : x > 0 ? 1 : x < 0 ? -1 : 0; }, flip = v => v == null ? null : -v || 0;
 const DAY_WORD = { 1: 'up today', '-1': 'down today', 0: 'flat today' }, NOW_WORD = { 1: 'rising', '-1': 'falling', 0: 'flat' };
 
 /**
@@ -48,9 +50,10 @@ const DAY_WORD = { 1: 'up today', '-1': 'down today', 0: 'flat today' }, NOW_WOR
  *           'future'  read from a future, flipped: value is null, change and recent are the future's own % moves
  *   unit    'yield': value in %, change and recent in hundredths of a percent (+11 = the yield rose 0.11). 'price': change and recent in %
  *   day, now   the row's direction today and over the last minutes: 1 up, −1 down, 0 flat, null not known (already flipped for 'future').
+ *              `now` is flat when the move is smaller than movePct (% moves) or moveYield (yields, in hundredths of a percent).
  *              Taken from the number as shown, so a move that shows as 0.00% is flat
  */
-export function macroBoard({ now, open, quotes = {}, minute = {}, daily = {}, samples = {}, settleChangedAt = {}, minutes = 15, creditHygPct = 0.1, creditQqqPct = 0.1, staleSeconds = 20, feedStale = false }) {
+export function macroBoard({ now, open, quotes = {}, minute = {}, daily = {}, samples = {}, settleChangedAt = {}, minutes = 15, creditHygPct = 0.1, creditQqqPct = 0.1, movePct = 0.02, moveYield = 0.5, staleSeconds = 20, feedStale = false }) {
   const quiet = Math.max(staleSeconds * 1000, FUND_QUIET_MS);
   const board = rotationBoard({ now, open, funds: MACRO_FUNDS.map(symbol => ({ symbol, label: symbol, group: '' })), benchmark: MACRO_BENCHMARK, quotes, minute, daily, minutes, staleSeconds, feedStale });
   const fund = sym => board.rows.find(r => r.symbol === sym);
@@ -70,22 +73,22 @@ export function macroBoard({ now, open, quotes = {}, minute = {}, daily = {}, sa
     if (!live && stand) return stand();
     const change = f.last != null && f.prev != null ? (f.last - f.prev) * 10 : null, recent = live && f.ago != null ? (f.last - f.ago) * 10 : null;
     return { key, label, source: sym, mode: live ? 'live' : 'close', tag: live ? null : open ? 'stopped for the day' : 'closed', unit: 'yield', value: f.last != null ? f.last / 10 : null, base: f.prev != null ? f.prev / 10 : null,
-      change, recent, day: dir(change, 1), now: dir(recent, 1), time: f.time, stale: live ? f.stale : false };
+      change, recent, day: dir(change, 1), now: dir(recent, 1, moveYield), time: f.time, stale: live ? f.stale : false };
   };
   const priceRow = (key, label, sym, stand) => {
     const f = fund(sym);
     if (!open && stand) return stand();
-    return { key, label, source: sym, mode: open ? 'live' : 'close', tag: open ? null : 'closed', unit: 'price', value: f.last, base: f.prev, change: f.pct, recent: open ? f.pctRecent : null, day: dir(f.pct), now: open ? dir(f.pctRecent) : null, time: f.time, stale: f.stale };
+    return { key, label, source: sym, mode: open ? 'live' : 'close', tag: open ? null : 'closed', unit: 'price', value: f.last, base: f.prev, change: f.pct, recent: open ? f.pctRecent : null, day: dir(f.pct), now: open ? dir(f.pctRecent, 2, movePct) : null, time: f.time, stale: f.stale };
   };
   const futureRow = (key, label, root) => {
     const f = futures[root];
-    return { key, label, source: f.contract ? '/' + f.contract : '/' + root, mode: 'live', tag: f.trading ? null : 'not trading now', unit: 'price', value: f.last, base: f.settle, change: f.pct, recent: f.pctRecent, day: dir(f.pct), now: dir(f.pctRecent), time: f.time, stale: f.stale };
+    return { key, label, source: f.contract ? '/' + f.contract : '/' + root, mode: 'live', tag: f.trading ? null : 'not trading now', unit: 'price', value: f.last, base: f.settle, change: f.pct, recent: f.pctRecent, day: dir(f.pct), now: dir(f.pctRecent, 2, movePct), time: f.time, stale: f.stale };
   };
   /** A row read from a future, flipped. */
   const standIn = (key, label, root, words) => () => {
     const f = futures[root];
     return { key, label, source: f.contract ? '/' + f.contract : '/' + root, mode: 'future', tag: 'from the ' + words, unit: 'price', value: null, base: f.settle, change: f.pct, recent: f.pctRecent,
-      day: flip(dir(f.pct)), now: flip(dir(f.pctRecent)), time: f.time, stale: f.stale, trading: f.trading };
+      day: flip(dir(f.pct)), now: flip(dir(f.pctRecent, 2, movePct)), time: f.time, stale: f.stale, trading: f.trading };
   };
 
   const rows = [
@@ -114,5 +117,5 @@ export function macroBoard({ now, open, quotes = {}, minute = {}, daily = {}, sa
 
   const notes = [];
   if (MACRO_ROOTS.some(r => futures[r].trading && settlementState(now, settleChangedAt[r] ?? null) === 'pending')) notes.push('The futures\' change may still be measured from the day-before\'s settlement: Schwab brings in the new one in the evening.');
-  return { minutes, open, rows, read: { state, from: viaFutures.length === 2 ? 'futures' : viaFutures.length ? 'yield from the note future' : 'yield and dollar' }, credit, words, notes };
+  return { minutes, movePct, moveYield, open, rows, read: { state, from: viaFutures.length === 2 ? 'futures' : viaFutures.length ? 'yield from the note future' : 'yield and dollar' }, credit, words, notes };
 }

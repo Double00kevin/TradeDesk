@@ -26,7 +26,7 @@ Kevin day trades stocks (long-only momentum, Schwab IRA) and ES/NQ futures equal
 
 ## Breadth defaults (Kevin, 2026-11-11)
 
-Starting values, changeable in settings.
+Starting values; changeable.
 
 - **Regime, daily:** SPY and QQQ above the 20-day average and yesterday's high = bullish; below the average and yesterday's low = bearish; otherwise, or if they disagree, mixed.
 - **Regime, intraday:** above VWAP and the opening range (8:30–8:45 CT) high = bullish; below both = bearish. Bullish daily with bearish intraday is a dip-buy day, not a chase day.
@@ -38,7 +38,7 @@ Otherwise yellow. Outside regular hours, prices are the session close, as are th
 
 **Futures board:** change from prior settlement; strength: day rank plus last 15 minutes. **Sectors and Themes:** ranked by today’s change; lists editable.
 
-**Macro (2026-11-12):** 10-year and 30-year yields, dollar (UUP), oil, gold, bitcoin, junk bonds (HYG). Headwind = 10-year yield and dollar both up today and rising over 15 minutes; tailwind = both down and falling; otherwise mixed. "Credit not confirming" when HYG is down 0.10% or more with QQQ up 0.10% or more. Outside stock hours the yield and dollar rows read the 10-year note and euro futures, flipped and labelled (a deliberate exception); the yield row too after 2:00 PM CT, when its index stops.
+**Macro (2026-11-12):** 10-year and 30-year yields, dollar (UUP), oil, gold, bitcoin, junk bonds (HYG). Headwind = 10-year yield and dollar both up today and rising over 15 minutes; tailwind = both down and falling; otherwise mixed. A 15-minute move under 0.02% (yields: half a hundredth) is flat. "Credit not confirming" when HYG is down 0.10% or more with QQQ up 0.10% or more. Outside stock hours the yield and dollar rows read the 10-year note and euro futures, flipped and labelled (a deliberate exception); the yield row too after 2:00 PM CT, when its index stops.
 
 ## Layouts
 
@@ -49,7 +49,7 @@ A layout is a saved arrangement of widgets. The first is **Default**; Kevin crea
 - **Pace RVOL:** today's volume so far ÷ the average volume by the same time of day over recent sessions. 2 = twice the normal pace.
 - **ATR used:** today's high − low as a % of the daily ATR (14 days). 100% = the stock has already moved a typical full day.
 
-These are the default definitions; Kevin may change them to match his thinkorswim studies.
+Defaults; Kevin may change them to match his thinkorswim studies.
 
 ## Modules
 
@@ -71,6 +71,6 @@ Kevin says so, after using it in real sessions. Claude asks him after about thre
 ## Out of scope
 
 - Placing, routing or automating orders.
-- Pushing Schwab data to third-party platforms. (Claude reading it for Kevin's personal use is allowed; see the hard rule in [CLAUDE.md](CLAUDE.md).)
+- Pushing Schwab data to third-party platforms. (Claude reading it for Kevin is allowed; see [CLAUDE.md](CLAUDE.md).)
 - Paid data without Kevin's OK.
 - Multiple users or a public deployment.
