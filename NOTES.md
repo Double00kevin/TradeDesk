@@ -33,7 +33,7 @@ Rewrite this page in place. Keep it under 700 words. Claude trims it at the end 
 
 ## Next (each starts with a planning talk)
 
-1. **Watch panels** (five). Built 2026-11-11, in real-session trial; defaults in VISION.md. Open: the exchange calendar ends 2028-01-02 (crypto futures 2027-01-03); Nasdaq VOLD shows "bad data" (Schwab's up volume is junk; estimating it is undecided). To build in Watch: macro strip, mega-caps, sectors, themes.
+1. **Watch panels** (five). Built 2026-11-11, in real-session trial; defaults in VISION.md. Futures panel: nothing left to build. Open: the exchange calendar ends 2028-01-02 (crypto futures 2027-01-03; 2027 times not yet re-read against CME's page); Nasdaq VOLD shows "bad data" (Schwab's up volume is junk; estimating it is undecided). To build in Watch: macro strip, mega-caps, sectors, themes.
 2. **Scanner (optional; worst case Kevin keeps thinkorswim's).** From scratch, in phases. First, free live tests: stocks per Schwab request, how often, and whether it carries average volume, float and premarket volume. Then A: engine plus one simple scan. B: filters and the momo scan. C: premarket gappers, plus premarket high/low chart lines.
 3. **News, filings, halts and calendars.** Free sources first.
 4. **AI wingman.** Read-only.
