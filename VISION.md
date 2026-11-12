@@ -53,14 +53,14 @@ These are the default definitions; Kevin may change them to match his thinkorswi
 
 | Module | What it shows | Status |
 |---|---|---|
-| Breadth board | SPY, RSP, IWM, DIA, QQQ, QQQE, SMH vs VWAP; $TICK + cumulative TICK; ADD (= ADVN − DECN); VIX; VXN; 10-year yield ($TNX ÷ 10); Nasdaq A/D. Also Kevin's three checks, green or red: anchors vs VWAP, A/D direction, fear. The board shows; the size call stays Kevin's | **Built 2026-11-11** as four panels plus Futures (ES, NQ, RTY, YM, ETF ratios); in real-session trial |
-| Scanner and watchlist | One scan engine (keeps a list of stocks fresh, filters and sorts it); each scan is a saved set of filters on it. Momo scan: price $2–250, % change ≥ 5, pace RVOL ≥ 2, dollar volume ≥ $5M, float under ~100M; columns like gap %, premarket volume, % from HOD, VWAP distance, ATR used | **To build from scratch** (the old scanner panel was removed 2026-11-10). Whole-market scan and float may need a paid source |
+| Watch panels | Regime; Anchors (SPY, RSP, IWM, DIA, QQQ, QQQE, SMH vs VWAP); Internals ($TICK, cumulative TICK, ADD, VOLD, TRIN); Fear (VIX, VXN, term structure); Futures (ES, NQ, RTY, YM, ETF ratios). Kevin's three checks show green, yellow or red. The panels show; the size call stays Kevin's | **Built 2026-11-11**; in real-session trial. To build: 10-year yield and the rest of the macro strip, mega-caps, sectors, themes |
+| Scanner and watchlist | One scan engine (keeps a list of stocks fresh, filters and sorts it); each scan is a saved set of filters on it. Momo scan: price $2–250, % change ≥ 5, pace RVOL ≥ 2, dollar volume ≥ $5M, float under ~100M; columns like gap %, premarket volume, % from HOD, VWAP distance, ATR used | **To build from scratch.** Whole-market scan and float may need a paid source |
 | Premarket prep | Gappers, premarket volume, key levels, Kevin's plan | Prep panel exists (prior-session levels + plan notes); gappers **to build** as a scan on the scanner engine, not a separate build |
 | News, filings, calendars | Headlines, SEC filings, halts, economic and earnings calendars | **To build.** SEC EDGAR, Nasdaq halts and FRED are free; real-time headlines may cost money |
 | Journal | Trades, P/L, review notes | Built |
 | AI wingman | Claude reads the desk's live data (breadth, scanner hits, levels, the chart Kevin is on) and talks it through | **To build.** Read-only connection from Claude Desktop / Claude Code to the desk; no order tools, ever |
 
-The widgets for working a trade (charts, studies, drawings, Level 2, tape) and for ES/NQ futures (footprint, DOM, heatmap, market-by-order, TPO, GEX levels) are already built; see "Already built" in [NOTES.md](NOTES.md).
+The widgets for working a trade (charts, studies, drawings, Level 2, tape, footprint, DOM, heatmap, market-by-order, TPO, GEX levels) are built; see "Built" in [NOTES.md](NOTES.md).
 
 ## When a module is done
 
