@@ -2149,4 +2149,10 @@ What the real API returned when asked through the running desk (`schwab-look`). 
   - /CL, /GC, /BTC, /ZN and /6E answer in real time, keyed by the front contract (/CLZ26, /GCZ26, /BTCX26, /ZNZ26, /6EZ26: bitcoin's front month is the current month). `closePrice` is the prior settlement and `netChange` is last − that (/CL 88.62 against 86.53; /ZN 105.390625 against 106.03125).
   - All five have 1-minute history through the night: 30 hours asked gave /ZN 1,658 bars, /6E 1,733, /CL 1,739, /GC 1,741 and /BTC 1,289 (bitcoin skips quiet minutes).
   - Already known that day: $DXY, /DX and every 2-year yield symbol tried are invalid.
+- **Macro panel, the same afternoon (2026-11-12, 14:04 and 15:04 CT):**
+  - $TNX and $TYX stopped at 13:59:54 CT: `tradeTime` stayed there and `lastPrice` stayed at the last value (51.03, 54.33) for the rest of the day. The Macro panel treats 90 seconds without a tick as stopped.
+  - /CL and /GC kept the same `closePrice` (86.53, 4000.5) after their own afternoon settlement times: the prior settlement does not change during the trading day.
+  - Four minutes after the stock close, /ZN, /6E, /CL, /GC and /BTC were all current to the second.
+  - After the close UUP and HYG `lastPrice` follows after-hours trades (HYG 76.98 against a 15:00 CT close of 77.005), like QQQ and SPY: the regular close is the last regular-hours 1-minute bar.
+  - Not seen yet: when `closePrice` of these five futures moves to the new settlement in the evening (assumed to behave like /ES), a morning before the open, and a weekend.
 - **No symbol bug in the desk** (checked 2026-11-09): the running desk (`server/desk/schwab.mjs`) already takes `$` and `/` symbols. Asked live through its `schwab-look` command, it returned quotes for $TICK, $ADVN, $VIX, $TNX, /ES and /NQ and 391 one-minute $TICK bars. The refusal was in the old Python probe tool, which the desk never used.
