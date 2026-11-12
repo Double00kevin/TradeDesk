@@ -5,6 +5,7 @@
 // says what to do.
 
 import { usable, valueAgo } from './breadth.mjs';
+import { sessionCalendar } from './session.mjs';
 
 export const FUTURES = ['ES', 'NQ', 'RTY', 'YM'];
 /** The symbols asked of Schwab; it answers each keyed by the front contract (/ESZ26). */
@@ -20,13 +21,35 @@ export function contractOf(key) {
 
 const CT = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const ctClock = ms => { const p = Object.fromEntries(CT.formatToParts(new Date(ms)).map(x => [x.type, x.value])); return { day: p.weekday, minutes: Number(p.hour) * 60 + Number(p.minute) }; };
-/** Whether CME equity index futures trade at a time: Sunday 5:00 PM to Friday 4:00 PM CT, less the daily 4:00–5:00 PM break. Holidays are not known here. */
+/**
+ * The plain weekly hours of CME equity index futures: Sunday 5:00 PM to Friday 4:00 PM CT, less the daily 4:00–5:00 PM
+ * break. Holidays are not known here: futuresState below asks the desk's exchange calendar first and uses this only when
+ * no calendar is installed.
+ */
 export function futuresTrading(ms) {
   const { day, minutes } = ctClock(ms);
   if (day === 'Sat') return false;
   if (day === 'Sun') return minutes >= 17 * 60;
   if (day === 'Fri') return minutes < 16 * 60;
   return minutes < 16 * 60 || minutes >= 17 * 60;
+}
+/**
+ * Whether the four futures trade at a time, from the desk's own exchange calendar (src/core/calendar.mjs, the one behind the
+ * Sessions panel and the stock-hours check): full holidays, holiday halts and early closes of the CME equity index group
+ * (ES, NQ, RTY and YM are all in it, so ES answers for the four). { trading, reason, source, calendarEnds }:
+ *   source 'calendar'      the calendar covers this date
+ *   source 'not covered'   the date is past the calendar's end: the plain weekly hours, holidays not known (calendarEnds says when it ended)
+ *   source 'weekly hours'  no calendar installed: the plain weekly hours
+ */
+export function futuresState(ms) {
+  const cal = sessionCalendar();
+  if (cal?.marketState) {
+    try {
+      const s = cal.marketState('CME', 'ES', ms), covered = s.day?.covered === 'covered';
+      if (s.state !== 'unknown') return { trading: s.state === 'open', reason: s.reason || null, source: covered ? 'calendar' : 'not covered', calendarEnds: covered ? null : cal.groups?.[s.day?.group]?.ends ?? null };
+    } catch { /* a calendar that cannot answer: the weekly hours below */ }
+  }
+  return { trading: futuresTrading(ms), reason: null, source: 'weekly hours', calendarEnds: null };
 }
 /**
  * Schwab keeps the day-before's settlement as the "prior settlement" after the 5:00 PM CT reopen until the final
@@ -66,7 +89,7 @@ export function coachingWords(rows, minutes) {
  *   rolled     { ES: { from, to, at }, … }   a contract change the reader saw
  */
 export function futuresBoard({ now, rth, quotes = {}, samples = {}, frozen = {}, settleChangedAt = {}, rolled = {}, minutes = 15, staleSeconds = 20, feedStale = false }) {
-  const trading = futuresTrading(now), old = t => !(t > 0) || now - t > staleSeconds * 1000;
+  const hours = futuresState(now), trading = hours.trading, old = t => !(t > 0) || now - t > staleSeconds * 1000;
   const rows = FUTURES.map(root => {
     const q = quotes['/' + root], last = usable(q?.last) ? q.last : null, settle = usable(q?.prevClose) && q.prevClose > 0 ? q.prevClose : null;
     const ago = valueAgo(samples[root], now, minutes), expiresInDays = q?.expiry > 0 ? Math.max(0, Math.ceil((q.expiry - now) / 86400e3)) : null;
@@ -98,6 +121,7 @@ export function futuresBoard({ now, rth, quotes = {}, samples = {}, frozen = {},
     if (x) notes.push(`${r.root} changed contract (${x.from} → ${x.to}): the next contract costs more, so its change and ratio step on that day.`);
     else if (r.expiresInDays != null && r.expiresInDays <= 8) notes.push(`${r.contract || r.root} expires in ${r.expiresInDays} day${r.expiresInDays === 1 ? '' : 's'}: the ratio steps up when the contract changes.`);
   }
-  if (!trading) notes.push('Futures are not trading now (daily break or weekend): these are the last prices.');
-  return { trading, minutes, rows, strongest: day?.[0] ?? null, weakest: day?.at(-1) ?? null, leading: recent?.[0] ?? null, lagging: recent?.at(-1) ?? null, settlement, ratios, words: coachingWords(rows, minutes), notes };
+  if (!trading) notes.push('Futures are not trading now' + (hours.reason ? ' (' + hours.reason + ', CT)' : ' (daily break or weekend)') + ': these are the last prices.');
+  if (hours.source === 'not covered') notes.push('Holidays are not known for this date: the desk calendar ends ' + (hours.calendarEnds || 'earlier') + ', so the plain weekly hours are used.');
+  return { trading, hours: hours.source, minutes, rows, strongest: day?.[0] ?? null, weakest: day?.at(-1) ?? null, leading: recent?.[0] ?? null, lagging: recent?.at(-1) ?? null, settlement, ratios, words: coachingWords(rows, minutes), notes };
 }

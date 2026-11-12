@@ -3,7 +3,10 @@
 // The prices are the real Schwab replies sampled through the running desk on 2026-11-11 at 5:11 PM CT.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { FUTURES, FUTURE_QUOTES, coachingWords, contractOf, futuresBoard, futuresTrading, settlementState } from '../src/core/futures-board.mjs';
+import { readFileSync } from 'node:fs';
+import { FUTURES, FUTURE_QUOTES, coachingWords, contractOf, futuresBoard, futuresState, futuresTrading, settlementState } from '../src/core/futures-board.mjs';
+import { installCalendar } from '../src/core/calendar.mjs';
+import { setSessionCalendar } from '../src/core/session.mjs';
 import { BREADTH_QUOTES, BreadthReader, readQuotes } from '../server/desk/breadth.mjs';
 import { closeRatio } from '../server/desk/close-ratio.mjs';
 import { GexService } from '../server/desk/gex.mjs';
@@ -99,6 +102,33 @@ test('stale prices are flagged while futures trade, not in the daily break; a co
   assert.ok(b.notes.some(n => /ES changed contract \(ESZ6 → ESH7\)/.test(n)));
   const near = 1797570000000 - 3 * 86400e3; // three days before the December 18 expiry
   assert.ok(futuresBoard({ now: near, rth: false, quotes: readQuotes(reply(near)) }).notes.some(n => /ESZ6 expires in 3 days/.test(n)));
+});
+
+test('holidays, holiday halts and early closes come from the desk\u2019s exchange calendar, not the weekly rule', () => {
+  assert.deepEqual(futuresState(ct(26, 12, 30)), { trading: true, reason: null, source: 'weekly hours', calendarEnds: null }, 'no calendar installed: the weekly rule calls Thanksgiving afternoon open');
+  installCalendar(JSON.parse(readFileSync(new URL('../data/calendar/exchange-calendar.v1.json', import.meta.url), 'utf8')));
+  try {
+    const dec = (day, h, m = 0) => Date.UTC(2026, 11, day, h + 6, m), state = ms => { const s = futuresState(ms); return [s.trading, s.source]; };
+    // Ordinary days agree with the weekly rule.
+    for (const ms of [ct(11, 10), ct(11, 16, 30), ct(11, 17, 5), ct(13, 16, 30), ct(14, 12), ct(15, 16, 30), ct(15, 17, 5)]) assert.deepEqual(state(ms), [futuresTrading(ms), 'calendar']);
+    // Thanksgiving (Thursday November 26): trading halts at 12:00 CT and reopens at 5:00 PM.
+    assert.deepEqual(state(ct(26, 10)), [true, 'calendar']); assert.deepEqual(state(ct(26, 12, 30)), [false, 'calendar']); assert.deepEqual(state(ct(26, 17, 5)), [true, 'calendar']);
+    assert.match(futuresState(ct(26, 12, 30)).reason, /Thanksgiving Day holiday halt/);
+    // The day after: an early close at 12:15 CT.
+    assert.deepEqual(state(ct(27, 10)), [true, 'calendar']); assert.deepEqual(state(ct(27, 12, 30)), [false, 'calendar']); assert.match(futuresState(ct(27, 12, 30)).reason, /early close 12:15/);
+    // Christmas Eve closes early; Christmas Day and New Year's Day are shut (the weekly rule would call both open).
+    assert.deepEqual(state(dec(24, 11)), [true, 'calendar']); assert.deepEqual(state(dec(24, 12, 30)), [false, 'calendar']);
+    assert.deepEqual(state(dec(25, 10)), [false, 'calendar']); assert.equal(futuresTrading(dec(25, 10)), true);
+    assert.deepEqual(state(Date.UTC(2027, 0, 1, 16)), [false, 'calendar']);
+    // The panel on Thanksgiving afternoon: not trading, old prices are not called stale, and the reason is given.
+    const halt = ct(26, 12, 30), b = futuresBoard({ now: halt, rth: false, quotes: readQuotes(reply(halt - 20 * MIN)) });
+    assert.equal(b.trading, false); assert.equal(b.hours, 'calendar'); assert.equal(b.rows.some(r => r.stale), false);
+    assert.match(b.notes.at(-1), /Futures are not trading now \(Thanksgiving Day holiday halt, reopens 2026-11-26 17:00 for trade date 2026-11-27, CT\)/);
+    // Past the calendar's end (2027-01-03) holidays are not known: the weekly hours, and the panel says so.
+    const mlk = Date.UTC(2027, 0, 18, 16), after = futuresState(mlk);
+    assert.deepEqual([after.trading, after.source, after.calendarEnds], [true, 'not covered', '2027-01-03']);
+    assert.match(futuresBoard({ now: mlk, rth: true, quotes: readQuotes(reply(mlk)) }).notes.at(-1), /Holidays are not known for this date: the desk calendar ends 2027-01-03/);
+  } finally { setSessionCalendar(null); }
 });
 
 const candle = (datetime, close) => ({ datetime, open: close, high: close, low: close, close, volume: 10 });
