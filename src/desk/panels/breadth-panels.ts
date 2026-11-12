@@ -72,12 +72,12 @@ async function openFuturesSettings(ctx: DeskContext, s: BreadthSnapshot | null, 
   catch (e) { toast('Settings not saved: ' + (e as Error).message, 'error', doc); }
 }
 
-type Extra = { settings?: (ctx: DeskContext, s: BreadthSnapshot | null, doc: Document) => Promise<void>; gearTitle?: string; where?: (s: BreadthSnapshot) => string };
+type Extra = { settings?: (ctx: DeskContext, s: BreadthSnapshot | null, doc: Document) => Promise<void>; gearTitle?: string; where?: (s: BreadthSnapshot) => string; tools?: (doc: Document, repaint: () => void) => Node[] };
 function watchPanel(ctx: DeskContext, state: any, doc: Document, title: (t: string) => void, kind: string, name: string, draw: Draw, extra: Extra = {}): Panel {
   const root = h('div', { class: 'panel breadth-panel', doc }), body = h('div', { class: 'breadth-body', doc }), foot = h('div', { class: 'breadth-foot', doc });
   let last: BreadthSnapshot | null = null;
   const gear = h('button', { class: 'icon-button', html: ICONS.settings, title: extra.gearTitle || 'Settings: the rule numbers (shared by the four watch panels)', doc, onclick: () => void (extra.settings || openSettings)(ctx, last, doc) });
-  root.append(h('div', { class: 'panel-toolbar', doc }, h('span', { class: 'breadth-title', doc }, name), h('span', { class: 'tb-spacer', doc }), gear), body, foot);
+  root.append(h('div', { class: 'panel-toolbar', doc }, h('span', { class: 'breadth-title', doc }, name), ...(extra.tools ? extra.tools(doc, () => paint()) : []), h('span', { class: 'tb-spacer', doc }), gear), body, foot);
   const paint = () => {
     if (!last) { body.replaceChildren(h('div', { class: 'dim breadth-wait', doc }, 'Waiting for the first numbers from Schwab…')); foot.textContent = ''; return; }
     const quiet = Date.now() - last.at > 5000; // the desk has stopped sending: every number on the panel is old
@@ -211,7 +211,7 @@ async function openRotationSettings(which: Board, ctx: DeskContext, s: BreadthSn
 }
 
 function rotationPanel(which: Board, ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel {
-  return watchPanel(ctx, state, doc, title, which, BOARD_NAME[which], (s, d, repaint) => {
+  return watchPanel(ctx, state, doc, title, which, BOARD_NAME[which], (s, d) => {
     const b = s.rotation?.[which]; if (!b) return [h('div', { class: 'dim breadth-wait', doc: d }, 'Waiting for the first numbers from Schwab…')];
     const bench = b.benchmark.symbol, view = which === 'themes' ? (THEME_VIEWS.some(v => v[0] === state.view) ? state.view : 'short') : 'all';
     // Rounded first, so a move too small to show reads 0.00%, not −0.00%.
@@ -237,10 +237,15 @@ function rotationPanel(which: Board, ctx: DeskContext, state: any, doc: Document
       if (view === 'short' && ranked.length > 10) { for (const r of ranked.slice(0, 5)) table.append(line(r)); table.append(gap('… ' + (rows.length - 10) + ' more in between …')); for (const r of ranked.slice(-5)) table.append(line(r)); }
       else for (const r of rows) table.append(line(r));
     }
-    const views = which === 'themes' ? h('div', { class: 'breadth-views', doc: d }, ...THEME_VIEWS.map(([id, label]) => h('button', { class: 'breadth-view' + (id === view ? ' on' : ''), doc: d, onclick: () => { state.view = id; repaint(); } }, label))) : null;
-    return [views, ...b.words.map((w: string) => h('div', { class: 'breadth-note', doc: d }, w)),
+    return [...b.words.map((w: string) => h('div', { class: 'breadth-note', doc: d }, w)),
       h('div', { class: 'breadth-session', doc: d }, bench + ' ', pct(b.benchmark.pct), ' today · VWAP from the 8:30 CT open, regular hours only'), table];
-  }, { settings: (c, s, d) => openRotationSettings(which, c, s, d), gearTitle: 'Settings: the ' + BOARD_NAME[which] + ' fund list' });
+  }, { settings: (c, s, d) => openRotationSettings(which, c, s, d), gearTitle: 'Settings: the ' + BOARD_NAME[which] + ' fund list',
+    // The view buttons live in the toolbar, not the body: the body is redrawn every second, and a button replaced mid-click loses the click.
+    tools: which !== 'themes' ? undefined : (d, repaint) => {
+      const current = () => THEME_VIEWS.some(v => v[0] === state.view) ? state.view : 'short';
+      const buttons = THEME_VIEWS.map(([id, label]) => h('button', { class: 'breadth-view' + (id === current() ? ' on' : ''), doc: d, onclick: () => { state.view = id; buttons.forEach((b, i) => b.classList.toggle('on', THEME_VIEWS[i][0] === id)); repaint(); } }, label));
+      return [h('span', { class: 'breadth-views', doc: d }, ...buttons)];
+    } });
 }
 export const createSectorsPanel = (ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel => rotationPanel('sectors', ctx, state, doc, title);
 export const createThemesPanel = (ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel => rotationPanel('themes', ctx, state, doc, title);

@@ -345,7 +345,7 @@ td.row-actions .icon-button { padding: 0 3px; }
 .breadth-sym { margin-left: 6px; font-size: 10px; }
 .breadth-gap td { color: var(--textDim); font-size: 11px; text-align: center; padding: 3px 0; border-top: 1px dashed var(--panelBorder); border-bottom: 1px dashed var(--panelBorder); }
 .breadth-group th, .breadth-group td { padding-top: 7px; font-weight: 600; border-bottom: 1px solid var(--panelBorder); }
-.breadth-views { display: flex; gap: 4px; flex-wrap: wrap; }
+.breadth-views { display: inline-flex; gap: 4px; flex-wrap: wrap; margin-left: 10px; }
 .breadth-view { font-size: 11px; padding: 1px 8px; border-radius: 3px; border: 1px solid var(--panelBorder); background: transparent; color: var(--textDim); cursor: pointer; }
 .breadth-view.on { color: var(--text); border-color: var(--accent); }
 .breadth-funds { width: 100%; box-sizing: border-box; font-family: ui-monospace, Consolas, monospace; font-size: 12px; background: var(--headerBg); color: var(--text); border: 1px solid var(--panelBorder); border-radius: 3px; padding: 4px 6px; }

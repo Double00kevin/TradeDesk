@@ -36,6 +36,8 @@ export function normaliseFunds(input, fallback) {
 export const fundsToText = funds => funds.map(f => [f.symbol, f.label, f.group].filter((x, i) => i < 2 || x).join(' | ')).join('\n');
 export const fundsFromText = text => String(text ?? '').split(/\r?\n/).map(line => line.split('|').map(x => x.trim())).filter(p => p[0]).map(([symbol, label, group]) => ({ symbol, label, group }));
 
+/** A thin fund's quote can sit unchanged for a minute or more while the feed is fine (LIT and UFO, live, 2026-11-12): a fund is stale only past this. */
+const FUND_QUIET_MS = 5 * 60e3;
 const pctOf = (now, then) => usable(now) && usable(then) && then > 0 ? (now / then - 1) * 100 : null;
 
 /**
@@ -66,7 +68,7 @@ export function rotationBoard({ now, open, funds, benchmark, quotes = {}, minute
     const span = sessionOpen != null && lastBar ? (lastBar.datetime - sessionOpen) / 60e3 + 1 : 0;
     return { symbol, label, group, last, prev, pct: pctOf(last, prev), vwap, above: last != null && vwap != null ? last > vwap : null, vsVwap: pctOf(last, vwap),
       ago, pctRecent: pctOf(last, ago), thin: span >= 10 && b.length / span < 0.8,
-      time: open ? (q?.t > 0 ? q.t : null) : lastBar ? lastBar.datetime + 60e3 : null, stale: open && (feedStale || !q || !(q.t > 0) || now - q.t > staleSeconds * 1000) };
+      time: open ? (q?.t > 0 ? q.t : null) : lastBar ? lastBar.datetime + 60e3 : null, stale: open && (feedStale || !q || !(q.t > 0) || now - q.t > Math.max(staleSeconds * 1000, FUND_QUIET_MS)) };
   };
   const base = one({ symbol: benchmark, label: benchmark, group: '' });
   const rows = funds.map(one).map(r => ({ ...r, rel: r.pct != null && base.pct != null ? r.pct - base.pct : null, rank: null }));

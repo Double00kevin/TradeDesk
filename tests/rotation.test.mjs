@@ -40,7 +40,7 @@ function marketAt(now) {
   const n = Math.floor((now - OPEN) / MIN), q = (last, prevClose, age = 1000) => ({ last, prevClose, t: now - age });
   return {
     now, open: true, funds: FUNDS, benchmark: 'QQQ', minutes: 15, staleSeconds: 20,
-    quotes: { QQQ: q(101, 100), AAA: q(103, 100), BBB: q(99, 100), CCC: q(101.5, 100), DDD: q(100.2, 100), EEE: q(50, 50, 45e3) },
+    quotes: { QQQ: q(101, 100), AAA: q(103, 100), BBB: q(99, 100), CCC: q(101.5, 100), DDD: q(100.2, 100), EEE: q(50, 50, 45e3), FFF: q(50, 50, 6 * MIN) },
     minute: { QQQ: bars(OPEN, n, 100.5), AAA: bars(OPEN, n, 100, 0.05), BBB: bars(OPEN, n, 100, -0.02), CCC: bars(OPEN, n, 102), DDD: bars(OPEN, n, 100), EEE: bars(OPEN, n, 50, 0, { skip: i => i % 2 === 1 }) },
     daily: { AAA: [dailyBar(10, 90), dailyBar(11, 100)] },
   };
@@ -58,8 +58,10 @@ test('in market hours: today from the prior close, against the benchmark, agains
   assert.deepEqual(b.leading, ['AAA', 'CCC']); assert.deepEqual(b.lagging, ['BBB', 'EEE']);
   assert.deepEqual(b.words, ['Leading: Alpha, Gamma. Lagging: Beta, Thin one.', '2 of 5 ahead of QQQ; 2 of 5 above VWAP.']);
   assert.deepEqual(b.groups.map(g => g.name), ['One', 'Two']); near(b.groups[0].pct, 1); near(b.groups[1].pct, 0.85, 1e-6); assert.deepEqual(b.groups[0].symbols, ['AAA', 'BBB']);
-  // A fund that trades every other minute is tagged thin; a quote older than the stale setting is stale.
-  assert.equal(row('EEE').thin, true); assert.equal(row('AAA').thin, false); assert.equal(row('EEE').stale, true); assert.equal(row('AAA').stale, false);
+  // A fund that trades every other minute is tagged thin. Its quote can sit for a while with the feed fine: 45 seconds is not
+  // stale, 6 minutes is.
+  assert.equal(row('EEE').thin, true); assert.equal(row('AAA').thin, false); assert.equal(row('EEE').stale, false); assert.equal(row('AAA').stale, false);
+  assert.equal(rotationBoard({ ...marketAt(now), funds: [{ symbol: 'FFF', label: 'Quiet', group: '' }] }).rows[0].stale, true);
 });
 
 test('early and missing numbers show as not known, never as a guess', () => {
