@@ -41,11 +41,13 @@ export function futuresTrading(ms) {
  *   source 'not covered'   the date is past the calendar's end: the plain weekly hours, holidays not known (calendarEnds says when it ended)
  *   source 'weekly hours'  no calendar installed: the plain weekly hours
  */
-export function futuresState(ms) {
+export const futuresState = ms => futureHours('CME', 'ES', ms);
+/** The same answer for any future the calendar knows (the Macro panel: NYMEX CL, COMEX GC, CME BTC, CBOT ZN, CME 6E; the same weekly hours). */
+export function futureHours(exchange, root, ms) {
   const cal = sessionCalendar();
   if (cal?.marketState) {
     try {
-      const s = cal.marketState('CME', 'ES', ms), covered = s.day?.covered === 'covered';
+      const s = cal.marketState(exchange, root, ms), covered = s.day?.covered === 'covered';
       if (s.state !== 'unknown') return { trading: s.state === 'open', reason: s.reason || null, source: covered ? 'calendar' : 'not covered', calendarEnds: covered ? null : cal.groups?.[s.day?.group]?.ends ?? null };
     } catch { /* a calendar that cannot answer: the weekly hours below */ }
   }

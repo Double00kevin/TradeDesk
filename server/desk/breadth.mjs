@@ -1,4 +1,4 @@
-// Breadth reader for the watch panels (Regime, Anchors, Internals, Fear, Futures). It asks Schwab for the numbers the panels
+// Breadth reader for the watch panels (Regime, Anchors, Internals, Fear, Futures, Sectors, Themes, Macro). It asks Schwab for the numbers the panels
 // need, applies Kevin's rules (src/core/breadth.mjs, src/core/futures-board.mjs) and sends one snapshot to every window that
 // has a watch panel open. Read-only market data: nothing here is recorded, and nothing is fed to the charts or the engine.
 //
@@ -13,15 +13,19 @@
 //   every 3 seconds at most, one history request for the Sectors and Themes funds (their quotes ride in the one quote
 //                   request): each fund's 1-minute bars every 5 minutes (30 outside market hours) and its daily bars once
 //                   a day. About 8 requests a minute once filled; the first fill of 37 funds takes about 4 minutes.
+//                   The Macro panel rides the same queue, ahead of the funds: 90 minutes of 1-minute history once for each
+//                   of its five futures, and $TNX, $TYX, UUP and HYG read like four more funds (under 1 request a minute more).
+//                   Its nine quotes ride in the one quote request.
 // All of it goes through the desk's own Schwab request limiter (SchwabApi.slot).
 
 import { rthWindow } from '../../src/core/session.mjs';
 import { ANCHORS, REGIME_SYMBOLS, breadthSnapshot, lastSession, normaliseBreadthSettings, nyDay, usable } from '../../src/core/breadth.mjs';
 import { FUTURES, FUTURE_QUOTES, RATIO_PAIRS, contractOf, futuresBoard } from '../../src/core/futures-board.mjs';
 import { SECTOR_BENCHMARK, SECTOR_DEFAULTS, THEME_BENCHMARK, THEME_DEFAULTS, normaliseFunds, rotationBoard } from '../../src/core/rotation.mjs';
+import { MACRO_FUNDS, MACRO_QUOTES, MACRO_ROOTS, macroBoard, macroContractOf } from '../../src/core/macro.mjs';
 import { closeRatio } from './close-ratio.mjs';
 
-export const BREADTH_QUOTES = [...ANCHORS, '$TICK', '$TICQE', '$ADVN', '$DECN', '$ADVQE', '$DECQE', '$UVOL', '$DVOL', '$UVOQE', '$DVOQE', '$TRIN', '$TRIQE', '$VIX', '$VXN', '$VIX9D', '$VIX3M', ...FUTURE_QUOTES];
+export const BREADTH_QUOTES = [...ANCHORS, '$TICK', '$TICQE', '$ADVN', '$DECN', '$ADVQE', '$DECQE', '$UVOL', '$DVOL', '$UVOQE', '$DVOQE', '$TRIN', '$TRIQE', '$VIX', '$VXN', '$VIX9D', '$VIX3M', ...FUTURE_QUOTES, ...MACRO_QUOTES];
 const DAY = 86400e3, MINUTE_PARAMS = { periodType: 'day', frequencyType: 'minute', frequency: '1', needExtendedHoursData: 'false' };
 const PLAIN = { 'login-needed': 'Schwab login has expired', throttle: 'Schwab asked the desk to slow down' };
 
@@ -34,7 +38,7 @@ export function readQuotes(reply) {
   const out = {};
   for (const [sym, d] of Object.entries(reply || {})) {
     const q = d?.quote; if (!q) continue;
-    const fut = contractOf(sym), row = { last: q.lastPrice ?? null, open: q.openPrice ?? null, prevClose: q.closePrice ?? null, t: Math.max(Number(q.tradeTime) || 0, Number(q.quoteTime) || 0) || null };
+    const fut = contractOf(sym) || macroContractOf(sym), row = { last: q.lastPrice ?? null, open: q.openPrice ?? null, prevClose: q.closePrice ?? null, t: Math.max(Number(q.tradeTime) || 0, Number(q.quoteTime) || 0) || null };
     if (fut) out['/' + fut.root] = { ...row, contract: fut.contract, expiry: Number(d.reference?.futureExpirationDate) || null };
     else out[sym] = row;
   }
@@ -43,6 +47,8 @@ export function readQuotes(reply) {
 /** Minute bars → look-back samples at each bar's close time; `value` picks the number (null = skip the bar). */
 const samplesOf = (bars, value) => bars.map(b => ({ t: b.datetime + 60e3, v: value(b) })).filter(x => usable(x.v));
 /** Advancers minus decliners per minute, from the two symbols' bars matched by time. */
+/** Seeds from history joined to the samples already taken: the history wins where the two overlap; an hour before the newest is kept. */
+function mergeSamples(lists, key, seeds, now) { const first = seeds[0]?.t ?? Infinity, last = seeds.at(-1)?.t ?? -Infinity; lists[key] = [...seeds, ...lists[key].filter(x => x.t < first || x.t > last)].sort((a, b) => a.t - b.t).filter(x => x.t > (seeds.at(-1)?.t ?? now) - 60 * 60e3); }
 function netSamples(up, down) { const d = new Map(down.map(b => [b.datetime, b.close])); return samplesOf(up.filter(b => d.has(b.datetime)), b => b.close - d.get(b.datetime)); }
 
 export class BreadthReader {
@@ -57,7 +63,8 @@ export class BreadthReader {
     this.quotes = {}; this.quotesAt = null; this.error = null; this.last = null;
     this.minute = {}; this.minuteAt = 0; this.daily = {}; this.dailyDay = ''; this.samples = { vix: [], adN: [], adQ: [] }; this.seeded = false;
     // Futures board: each future's recent prices, the ratios at the last close, and what the reader saw change.
-    this.futSamples = Object.fromEntries(FUTURES.map(r => [r, []])); this.futSeeded = false;
+    this.futSamples = Object.fromEntries([...FUTURES, ...MACRO_ROOTS].map(r => [r, []])); this.futSeeded = false;
+    this.macroSeeded = {}; this.macroSeedTryAt = {}; // Macro: which of its futures have their look-back history, and when each was last asked
     this.frozen = {}; this.frozenFor = null; this.frozenTryAt = 0;
     this.settle = {}; this.contracts = {}; this.rolled = {};
     // Sectors and Themes: each fund's session minute bars and daily bars, and when each was last asked for.
@@ -74,13 +81,18 @@ export class BreadthReader {
   async rotate() {
     const now = this.now(); if (this.fundBusy || now - this.fundTryAt < 3000) return;
     const open = this.state(now) === 'open', day = nyDay(now), every = open ? 300e3 : 1800e3;
-    const syms = this.fundSymbols(), needMinute = syms.filter(s => !ANCHORS.includes(s)), needDaily = syms.filter(s => !REGIME_SYMBOLS.includes(s));
+    const syms = [...new Set([...MACRO_FUNDS, ...this.fundSymbols()])], needMinute = syms.filter(s => !ANCHORS.includes(s)), needDaily = syms.filter(s => !REGIME_SYMBOLS.includes(s));
     const oldest = needMinute.filter(s => now - (this.fundAt[s] || 0) >= every).sort((a, b) => (this.fundAt[a] || 0) - (this.fundAt[b] || 0))[0];
-    const job = needMinute.find(s => !this.fundAt[s]) ? ['minute', needMinute.find(s => !this.fundAt[s])] : needDaily.find(s => this.fundDailyDay[s] !== day) ? ['daily', needDaily.find(s => this.fundDailyDay[s] !== day)] : oldest ? ['minute', oldest] : null;
+    const seed = MACRO_ROOTS.find(r => !this.macroSeeded[r] && now - (this.macroSeedTryAt[r] || 0) >= 30e3);
+    const job = seed ? ['seed', seed] : needMinute.find(s => !this.fundAt[s]) ? ['minute', needMinute.find(s => !this.fundAt[s])] : needDaily.find(s => this.fundDailyDay[s] !== day) ? ['daily', needDaily.find(s => this.fundDailyDay[s] !== day)] : oldest ? ['minute', oldest] : null;
     if (!job) return;
     this.fundBusy = true; this.fundTryAt = now; const [kind, sym] = job, api = this.api();
     try {
-      if (kind === 'daily') {
+      if (kind === 'seed') { // a Macro future: 90 minutes of every hour's bars, like the four index futures
+        this.macroSeedTryAt[sym] = now;
+        const r = await api.priceHistory('/' + sym, { ...MINUTE_PARAMS, needExtendedHoursData: 'true', startDate: String(now - 90 * 60e3), endDate: String(now) });
+        mergeSamples(this.futSamples, sym, samplesOf((r?.candles || []).filter(b => b?.datetime > 0).sort((a, b) => a.datetime - b.datetime), b => b.close), now); this.macroSeeded[sym] = true;
+      } else if (kind === 'daily') {
         const r = await api.history(sym, 'daily', now - 10 * DAY, now);
         this.fundDaily[sym] = (r?.candles || []).filter(b => nyDay(b.datetime) < day).sort((a, b) => a.datetime - b.datetime); this.fundDailyDay[sym] = day;
       } else {
@@ -89,7 +101,7 @@ export class BreadthReader {
         if (b.length) this.fundBars[sym] = b; this.fundAt[sym] = now;
       }
     } catch (e) { // not asked again for 30 seconds; the other funds carry on
-      if (kind === 'daily') this.fundDailyDay[sym] = null; else this.fundAt[sym] = now - every + 30e3;
+      if (kind === 'seed') { /* asked again after 30 seconds */ } else if (kind === 'daily') this.fundDailyDay[sym] = null; else this.fundAt[sym] = now - every + 30e3;
       this.fundTryAt = now + 12e3; this.log('[breadth] ' + sym + ' ' + kind + ' history not read: ' + e.message);
     } finally { this.fundBusy = false; }
   }
@@ -114,10 +126,10 @@ export class BreadthReader {
   }
   /** Futures: one price sample every 10 seconds at any hour, and what changed since the last quote (settlement, contract). */
   noteFutures(now) {
-    for (const root of FUTURES) {
+    for (const root of [...FUTURES, ...MACRO_ROOTS]) {
       const q = this.quotes['/' + root]; if (!q) continue;
       const list = this.futSamples[root], lastT = list.at(-1)?.t ?? 0;
-      if (lastT && now - lastT > 180e3) this.futSeeded = false;
+      if (lastT && now - lastT > 180e3) { if (FUTURES.includes(root)) this.futSeeded = false; else this.macroSeeded[root] = false; }
       if (usable(q.last) && now - lastT >= 10e3) list.push({ t: now, v: q.last });
       while (list.length && now - list[0].t > 45 * 60e3) list.shift();
       // The first settlement seen says nothing about when it changed; a later different one was seen changing now.
@@ -157,7 +169,7 @@ export class BreadthReader {
         this.dailyDay = day;
       }
       const bars = async (sym, from) => lastSession((await api.priceHistory(sym, { ...MINUTE_PARAMS, startDate: String(from), endDate: String(now) }))?.candles);
-      const merge = (lists, key, seeds) => { const first = seeds[0]?.t ?? Infinity, last = seeds.at(-1)?.t ?? -Infinity; lists[key] = [...seeds, ...lists[key].filter(x => x.t < first || x.t > last)].sort((a, b) => a.t - b.t).filter(x => x.t > (seeds.at(-1)?.t ?? now) - 60 * 60e3); };
+      const merge = (lists, key, seeds) => mergeSamples(lists, key, seeds, now);
       if (!this.seeded) {
         const from = now - 5 * DAY, [vix, an, dn, aq, dq] = [await bars('$VIX', from), await bars('$ADVN', from), await bars('$DECN', from), await bars('$ADVQE', from), await bars('$DECQE', from)];
         merge(this.samples, 'vix', samplesOf(vix, b => b.close)); merge(this.samples, 'adN', netSamples(an, dn)); merge(this.samples, 'adQ', netSamples(aq, dq));
@@ -191,10 +203,11 @@ export class BreadthReader {
   snapshot() {
     const now = this.now(), state = this.state(now), settings = normaliseBreadthSettings(this.settings());
     const s = breadthSnapshot({ now, state, quotes: this.quotes, minute: this.minute, daily: this.daily, samples: this.samples, settings, quotesAt: this.quotesAt, error: this.error });
-    const settleChangedAt = Object.fromEntries(FUTURES.map(r => [r, this.settle[r]?.at ?? null]));
+    const settleChangedAt = Object.fromEntries([...FUTURES, ...MACRO_ROOTS].map(r => [r, this.settle[r]?.at ?? null]));
     const funds = this.funds(), minute = { ...this.fundBars, ...this.minute }, daily = { ...this.fundDaily, ...this.daily };
     const board = (list, benchmark) => ({ ...rotationBoard({ now, open: state === 'open', funds: list, benchmark, quotes: this.quotes, minute, daily, minutes: s.settings.rotationMinutes, staleSeconds: s.settings.staleSeconds, feedStale: s.feedStale }), funds: list });
-    return { ...s, rotation: { sectors: board(funds.sectors, SECTOR_BENCHMARK), themes: board(funds.themes, THEME_BENCHMARK) }, futures: futuresBoard({ now, rth: state === 'open', quotes: this.quotes, samples: this.futSamples, frozen: this.frozen, settleChangedAt, rolled: this.rolled, minutes: s.settings.futuresMinutes, staleSeconds: s.settings.staleSeconds, feedStale: s.feedStale }) };
+    const macro = macroBoard({ now, open: state === 'open', quotes: this.quotes, minute, daily, samples: this.futSamples, settleChangedAt, minutes: s.settings.macroMinutes, creditHygPct: s.settings.creditHygPct, creditQqqPct: s.settings.creditQqqPct, staleSeconds: s.settings.staleSeconds, feedStale: s.feedStale });
+    return { ...s, macro, rotation: { sectors: board(funds.sectors, SECTOR_BENCHMARK), themes: board(funds.themes, THEME_BENCHMARK) }, futures: futuresBoard({ now, rth: state === 'open', quotes: this.quotes, samples: this.futSamples, frozen: this.frozen, settleChangedAt, rolled: this.rolled, minutes: s.settings.futuresMinutes, staleSeconds: s.settings.staleSeconds, feedStale: s.feedStale }) };
   }
   publish() {
     this.last = { t: 'breadth', ...this.snapshot() };

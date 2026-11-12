@@ -105,16 +105,23 @@ test('the reader: the funds ride in the one quote request; their history is aske
   r.slow = async () => {}; // the other panels' history is not under test here
   await r.tick(); await new Promise(y => setImmediate(y));
   assert.deepEqual(asked.quotes[0], [...BREADTH_QUOTES, 'XLK', 'ARKK'], 'SMH is already an anchor: asked once');
-  assert.deepEqual([asked.minute, asked.daily], [['XLK'], []], 'one request, and XLK failed');
-  assert.match(logs[0], /XLK minute history not read: boom/);
-  now += 1000; await r.tick(); await new Promise(y => setImmediate(y)); assert.equal(asked.minute.length, 1, 'nothing more inside the pause');
+  // The Macro panel's history is first in the same queue: its five futures, then its four index and fund symbols (tests/macro.test.mjs).
   const step = async ms => { now += ms; await r.tick(); await new Promise(y => setImmediate(y)); };
-  await step(15e3); assert.deepEqual(asked.minute, ['XLK', 'ARKK'], 'minute bars first; SMH\'s come with the anchors');
-  await step(3000); await step(3000); await step(3000); assert.deepEqual(asked.daily, ['XLK', 'SMH', 'ARKK'], 'then daily bars, once a day');
-  await step(3000); assert.deepEqual(asked.minute, ['XLK', 'ARKK'], '28 seconds in: nothing is due');
-  await step(3000); assert.deepEqual(asked.minute, ['XLK', 'ARKK', 'XLK'], 'the failed one is asked again after 30 seconds');
-  await step(3000); await step(3000); assert.equal(asked.minute.length, 3, 'then nothing is due');
-  await step(5 * MIN); await step(3000); assert.deepEqual(asked.minute.slice(3), ['ARKK', 'XLK'], 'after 5 minutes: the oldest first');
+  assert.deepEqual(asked.minute, ['/CL'], 'one request');
+  await step(1000); assert.equal(asked.minute.length, 1, 'nothing more inside the pause');
+  await step(2000); for (let i = 0; i < 7; i++) await step(3000);
+  assert.deepEqual(asked.minute, ['/CL', '/GC', '/BTC', '/ZN', '/6E', '$TNX', '$TYX', 'UUP', 'HYG']);
+  const funds = () => asked.minute.slice(9);
+  await step(3000); assert.deepEqual([funds(), asked.daily], [['XLK'], []], 'one request, and XLK failed');
+  assert.match(logs[0], /XLK minute history not read: boom/);
+  await step(3000); assert.equal(funds().length, 1, 'a failure pauses the queue');
+  await step(12e3); assert.deepEqual(funds(), ['XLK', 'ARKK'], 'minute bars first; SMH\'s come with the anchors');
+  for (let i = 0; i < 7; i++) await step(3000);
+  assert.deepEqual(asked.daily, ['$TNX', '$TYX', 'UUP', 'HYG', 'XLK', 'SMH', 'ARKK'], 'then daily bars, once a day');
+  await step(3000); assert.deepEqual(funds(), ['XLK', 'ARKK', 'XLK'], 'the failed one is asked again (30 seconds had passed)');
+  await step(3000); await step(3000); assert.equal(funds().length, 3, 'then nothing is due');
+  await step(5 * MIN); for (let i = 0; i < 5; i++) await step(3000);
+  assert.deepEqual(funds().slice(3), ['$TNX', '$TYX', 'UUP', 'HYG', 'ARKK', 'XLK'], 'after 5 minutes: the oldest first');
   r.minute.QQQ = bars(OPEN, 60, 100); r.minute.SPY = bars(OPEN, 60, 100); r.minute.SMH = bars(OPEN, 60, 100);
   const s = r.snapshot();
   assert.deepEqual(s.rotation.themes.funds, [{ symbol: 'SMH', label: 'Semis', group: 'Tech' }, { symbol: 'ARKK', label: 'Innovation', group: 'Tech' }]); assert.equal(s.rotation.themes.benchmark.symbol, 'QQQ'); assert.equal(s.rotation.sectors.benchmark.symbol, 'SPY');

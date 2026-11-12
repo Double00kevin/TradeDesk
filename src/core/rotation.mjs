@@ -37,7 +37,7 @@ export const fundsToText = funds => funds.map(f => [f.symbol, f.label, f.group].
 export const fundsFromText = text => String(text ?? '').split(/\r?\n/).map(line => line.split('|').map(x => x.trim())).filter(p => p[0]).map(([symbol, label, group]) => ({ symbol, label, group }));
 
 /** A thin fund's quote can sit unchanged for a minute or more while the feed is fine (LIT and UFO, live, 2026-11-12): a fund is stale only past this. */
-const FUND_QUIET_MS = 5 * 60e3;
+export const FUND_QUIET_MS = 5 * 60e3;
 const pctOf = (now, then) => usable(now) && usable(then) && then > 0 ? (now / then - 1) * 100 : null;
 
 /**

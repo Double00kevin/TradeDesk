@@ -1,4 +1,4 @@
-// Watch panels: Regime, Anchors vs VWAP, Internals and Fear. Each is its own panel and works alone; all four read the one
+// Watch panels: Regime, Anchors vs VWAP, Internals, Fear, Futures, Sectors, Themes and Macro. Each is its own panel and works alone; all four read the one
 // breadth feed (breadth-feed.ts) and share one set of rule numbers, changed from any panel's settings button and saved by
 // the desk server. The rules and their starting values are Kevin's (VISION.md, "Breadth defaults"). The panels show reads
 // in coaching words; they never say what to do or what size to trade.
@@ -249,3 +249,55 @@ function rotationPanel(which: Board, ctx: DeskContext, state: any, doc: Document
 }
 export const createSectorsPanel = (ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel => rotationPanel('sectors', ctx, state, doc, title);
 export const createThemesPanel = (ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel => rotationPanel('themes', ctx, state, doc, title);
+
+// Macro: rates, the dollar, commodities, bitcoin and credit, with one read in words. Rules: src/core/macro.mjs.
+export const MACRO_FIELDS: Field[] = [
+  { key: 'macroMinutes', label: 'Rising or falling now: move over the last (minutes)', type: 'number', min: 1, max: 30, step: 1 },
+  { key: 'creditHygPct', label: 'Credit not confirming: junk bonds (HYG) down this % or more', type: 'number', min: 0.01, max: 5, step: 0.01 },
+  { key: 'creditQqqPct', label: '…while QQQ is up this % or more', type: 'number', min: 0.01, max: 5, step: 0.01 },
+];
+async function openMacroSettings(ctx: DeskContext, s: BreadthSnapshot | null, doc: Document) {
+  if (!s?.settings) { toast('Settings open once the first numbers have arrived.', 'warn', doc); return; }
+  const f = form(MACRO_FIELDS, s.settings, doc);
+  const body = h('div', { doc }, f.el, h('p', { class: 'form-hint', doc }, 'Headwind: the 10-year yield and the dollar are both up today and both rising over these minutes. Tailwind: both down and falling. Oil, gold and bitcoin are context only. The credit check runs in regular stock hours only.'));
+  const choice = await dialog('Macro panel settings', body, [{ id: 'save', label: 'Save', kind: 'primary' }, { id: 'reset', label: 'Reset to defaults', kind: 'outline' }, { id: 'close', label: 'Cancel' }], doc);
+  if (choice === 'close') return;
+  try { await ctx.conn.request('breadth-settings', { settings: choice === 'reset' ? { macroMinutes: 15, creditHygPct: 0.1, creditQqqPct: 0.1 } : f.get() }); toast(choice === 'reset' ? 'Back to the default settings.' : 'Settings saved.', 'info', doc); }
+  catch (e) { toast('Settings not saved: ' + (e as Error).message, 'error', doc); }
+}
+const MACRO_DIGITS: Record<string, number> = { oil: 2, gold: 1, bitcoin: 0 };
+const READ_BADGE: Record<string, [string, string]> = { headwind: ['Headwind', 'red'], tailwind: ['Tailwind', 'green'], mixed: ['Mixed', 'yellow'], unknown: ['No read yet', 'unknown'] };
+
+export function createMacroPanel(ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel {
+  return watchPanel(ctx, state, doc, title, 'macro', 'Macro', (s, d) => {
+    const m = s.macro; if (!m) return [h('div', { class: 'dim breadth-wait', doc: d }, 'Waiting for the macro numbers from Schwab…')];
+    const dash = () => h('span', { class: 'dim', doc: d }, '—'), cls = (v: number | null) => v == null ? 'dim' : v > 0 ? 'breadth-up' : v < 0 ? 'breadth-down' : '';
+    // Rounded first, so a move too small to show reads 0.00, not −0.00.
+    const round = (raw: number, digits: number) => { const k = 10 ** digits; return Math.round(raw * k) / k || 0; };
+    const move = (r: any, raw: number | null, dir: number | null) => {
+      if (raw == null) return dash();
+      if (r.mode === 'future') return h('span', { class: 'dim', doc: d, title: 'The future\'s own move. The row\'s direction is the opposite.' }, 'future ' + signed(round(raw, 2), 2) + '%');
+      return r.unit === 'yield' ? h('span', { class: cls(dir), doc: d, title: 'In hundredths of a percent: the yield moved ' + signed(round(raw / 100, 3), 3) }, signed(round(raw, 1), 1))
+        : h('span', { class: cls(dir), doc: d }, signed(round(raw, 2), 2) + '%');
+    };
+    const arrow = (dir: number | null, words: [string, string, string]) => dir == null ? dash() : h('span', { class: cls(dir), doc: d }, dir > 0 ? '▲ ' + words[0] : dir < 0 ? '▼ ' + words[1] : words[2]);
+    const table = h('table', { class: 'breadth-table', doc: d }, h('tr', { doc: d }, ...['', 'Last', 'Today', m.minutes + ' min', 'Direction'].map(x => h('th', { doc: d }, x))));
+    for (const r of m.rows) {
+      const text = (v: number) => r.unit === 'yield' ? v.toFixed(3) + '%' : v.toLocaleString('en-US', { minimumFractionDigits: MACRO_DIGITS[r.key] ?? 2, maximumFractionDigits: MACRO_DIGITS[r.key] ?? 2 });
+      const baseWord = r.mode === 'future' || r.key in MACRO_DIGITS ? 'prior settlement' : 'close before';
+      table.append(h('tr', { doc: d },
+        h('th', { doc: d, title: r.source + (r.base == null ? '' : ' · ' + baseWord + ': ' + (r.mode === 'future' ? String(r.base) : text(r.base))) }, h('span', { class: 'breadth-fund', doc: d }, r.label), h('span', { class: 'dim breadth-sym', doc: d }, r.source),
+          r.tag ? h('span', { class: 'breadth-tag', doc: d }, r.tag) : null),
+        h('td', { doc: d }, r.mode === 'future' ? dash() : value(d, { ...s, state: r.mode === 'live' ? 'open' : 'closed' }, { value: r.value, time: r.time, stale: r.stale }, text)),
+        h('td', { doc: d }, move(r, r.change, r.day)),
+        h('td', { doc: d }, move(r, r.recent, r.now)),
+        h('td', { doc: d }, arrow(r.day, ['up today', 'down today', 'flat today']), r.now == null ? null : ' · ', r.now == null ? null : arrow(r.now, ['rising', 'falling', 'flat']))));
+    }
+    const [word, colour] = READ_BADGE[m.read.state] || READ_BADGE.unknown;
+    return [h('div', { class: 'breadth-read', doc: d }, h('span', { class: 'dim', doc: d }, 'Rates and dollar'), h('span', { class: 'breadth-badge ' + colour, doc: d }, word)),
+      ...m.words.map((w: string) => h('div', { class: 'breadth-note', doc: d }, w)),
+      h('div', { class: 'breadth-session', doc: d }, 'Yields: change in hundredths of a percent (+11 = the yield rose 0.11). Everything else in %. Futures from the prior settlement.'), table,
+      ...m.notes.map((n: string) => h('div', { class: 'dim breadth-detail', doc: d }, n))];
+  }, { settings: openMacroSettings, gearTitle: 'Settings: the Macro panel\'s numbers',
+    where: s => s.state === 'open' ? 'stock market open' : 'stock market closed: yield and dollar read from futures, flipped' });
+}

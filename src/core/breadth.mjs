@@ -21,12 +21,18 @@ export const BREADTH_DEFAULTS = Object.freeze({
   staleSeconds: 20,        // a number older than this in market hours is shown as stale
   futuresMinutes: 15,      // Futures board: each future's move over this many minutes (who is leading now)
   rotationMinutes: 15,     // Sectors and Themes: each fund's move over this many minutes (gaining or fading)
+  macroMinutes: 15,        // Macro: each row's move over this many minutes (rising or falling now)
+  creditHygPct: 0.1,       // Macro, "credit not confirming": HYG down this many % or more on the day...
+  creditQqqPct: 0.1,       // ...while QQQ is up this many % or more
 });
-const LIMITS = { futuresMinutes: [1, 30], rotationMinutes: [1, 30], smaDays: [2, 30], openingRangeMinutes: [1, 120], anchorsGreen: [1, 7], anchorsRed: [0, 6], nqWeight: [1, 5], nqGreen: [1, 17], nqRed: [0, 16], lookbackMinutes: [1, 30], staleSeconds: [5, 600] };
+/** The settings that are not whole numbers: kept to two decimals. */
+const DECIMAL_LIMITS = { creditHygPct: [0.01, 5], creditQqqPct: [0.01, 5] };
+const LIMITS = { futuresMinutes: [1, 30], rotationMinutes: [1, 30], macroMinutes: [1, 30], smaDays: [2, 30], openingRangeMinutes: [1, 120], anchorsGreen: [1, 7], anchorsRed: [0, 6], nqWeight: [1, 5], nqGreen: [1, 17], nqRed: [0, 16], lookbackMinutes: [1, 30], staleSeconds: [5, 600] };
 /** Settings as whole numbers inside their limits; anything missing, unknown or out of range falls back to the default. */
 export function normaliseBreadthSettings(input) {
   const out = { ...BREADTH_DEFAULTS };
   for (const [k, [lo, hi]] of Object.entries(LIMITS)) { const v = Number(input?.[k]); if (input?.[k] != null && input[k] !== '' && Number.isInteger(v) && v >= lo && v <= hi) out[k] = v; }
+  for (const [k, [lo, hi]] of Object.entries(DECIMAL_LIMITS)) { const v = Math.round(Number(input?.[k]) * 100) / 100; if (input?.[k] != null && input[k] !== '' && Number.isFinite(v) && v >= lo && v <= hi) out[k] = v; }
   if (out.anchorsRed >= out.anchorsGreen) { out.anchorsGreen = BREADTH_DEFAULTS.anchorsGreen; out.anchorsRed = BREADTH_DEFAULTS.anchorsRed; }
   if (out.nqRed >= out.nqGreen) { out.nqGreen = BREADTH_DEFAULTS.nqGreen; out.nqRed = BREADTH_DEFAULTS.nqRed; }
   return out;
