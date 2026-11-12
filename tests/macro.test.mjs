@@ -87,13 +87,15 @@ test('credit not confirming: HYG down 0.10% or more while QQQ is up 0.10% or mor
 });
 
 test('after 2:00 PM CT the yield indexes stop: the 10-year row reads the note future, flipped, and the 30-year shows its last value', () => {
-  const now = ct(12, 14, 20), m = market(now); m.quotes.$TNX.t = ct(12, 14, 0); m.quotes.$TYX.t = ct(12, 14, 0); m.minute.UUP = bars(OPEN, 350, 29.4);
+  const now = ct(12, 14, 2), m = market(now); m.quotes.$TNX.t = ct(12, 14, 0) - 6000; m.quotes.$TYX.t = ct(12, 14, 0) - 6000; m.minute.UUP = bars(OPEN, 332, 29.4); // the indexes' last tick: 1:59:54 PM
   const b = macroBoard(m), y = row(b, 'yield10'), t = row(b, 'yield30');
-  assert.deepEqual([y.mode, y.source, y.value, y.tag], ['future', '/ZNZ6', null, 'from the 10-year note future (the yield index is not updating)']);
+  assert.deepEqual([y.mode, y.source, y.value, y.tag], ['future', '/ZNZ6', null, 'from the 10-year note future']);
   near(y.change, (105.390625 - 106.03125) / 106.03125 * 100); assert.deepEqual([y.day, y.now], [1, 1], 'the note future is down and falling: the yield is up and rising');
-  assert.deepEqual([t.mode, t.tag, t.recent, t.now, t.stale], ['close', 'not updating', null, null, false]); near(t.value, 5.442); near(t.change, 8.6, 1e-6);
+  assert.deepEqual([t.mode, t.tag, t.recent, t.now, t.stale], ['close', 'stopped for the day', null, null, false]); near(t.value, 5.442); near(t.change, 8.6, 1e-6);
   assert.equal(row(b, 'dollar').mode, 'live'); assert.equal(b.read.state, 'headwind'); assert.equal(b.read.from, 'yield from the note future');
-  assert.equal(b.words[1], 'The yield side is read from the 10-year note future, flipped: the yield index is not updating (it stops at 2:00 PM CT).');
+  assert.equal(b.words[1], 'The yield side is read from the 10-year note future, flipped: the yield index stops at 2:00 PM CT.');
+  // A minute of silence is not a stop: 60 seconds after its last tick the index still counts as updating.
+  const soon = market(ct(12, 14, 1)); soon.quotes.$TNX.t = ct(12, 14, 0); assert.equal(row(macroBoard(soon), 'yield10').mode, 'live');
 });
 
 test('stock market closed: the yield and dollar rows read the note and euro futures, flipped, with no made-up price; the rest show their close', () => {

@@ -21,6 +21,7 @@ export const MACRO_FUNDS = ['$TNX', '$TYX', 'UUP', 'HYG'];
 /** Everything asked of Schwab for the panel; QQQ (the credit check) is already an anchor. */
 export const MACRO_QUOTES = [...MACRO_FUNDS, ...MACRO_ROOTS.map(r => '/' + r)];
 export const MACRO_BENCHMARK = 'QQQ';
+const YIELD_QUIET_MS = 90e3;
 
 /** Schwab's key for one of the panel's futures ('/CLZ26', '/BTCX26', or the bare '/CL') → { root, contract } (CLZ6; null when bare). */
 export function macroContractOf(key) {
@@ -59,30 +60,31 @@ export function macroBoard({ now, open, quotes = {}, minute = {}, daily = {}, sa
     return [root, { root, contract: q?.contract ?? null, last, settle, ago, pct: last != null && settle != null ? (last - settle) / settle * 100 : null, pctRecent: last != null && ago != null && ago > 0 ? (last - ago) / ago * 100 : null,
       time: q?.t > 0 ? q.t : null, trading: hours.trading, stale: !q || feedStale || (hours.trading && (!(q.t > 0) || now - q.t > quiet)) }];
   }));
-  // An index or fund is "updating" in stock hours while its quote is not older than the quiet limit: the yield indexes stop
-  // at 2:00 PM CT, and a thin fund can sit for a minute with the feed fine.
-  const updating = sym => open && quotes[sym]?.t > 0 && now - quotes[sym].t <= quiet && fund(sym).last != null;
+  // A yield index is "updating" in stock hours while its quote is not older than this. It ticks every 10 to 20 seconds and
+  // stops at 2:00 PM CT (its last tick on 2026-11-12 was 1:59:54 PM), so 90 seconds of silence means it has stopped.
+  const yieldQuiet = Math.max(staleSeconds * 1000, YIELD_QUIET_MS);
+  const updating = sym => open && quotes[sym]?.t > 0 && now - quotes[sym].t <= yieldQuiet && fund(sym).last != null;
 
   const yieldRow = (key, label, sym, stand) => {
     const f = fund(sym), live = updating(sym);
-    if (!live && stand) return stand(open ? 'the yield index is not updating' : null);
+    if (!live && stand) return stand();
     const change = f.last != null && f.prev != null ? (f.last - f.prev) * 10 : null, recent = live && f.ago != null ? (f.last - f.ago) * 10 : null;
-    return { key, label, source: sym, mode: live ? 'live' : 'close', tag: live ? null : open ? 'not updating' : 'closed', unit: 'yield', value: f.last != null ? f.last / 10 : null, base: f.prev != null ? f.prev / 10 : null,
+    return { key, label, source: sym, mode: live ? 'live' : 'close', tag: live ? null : open ? 'stopped for the day' : 'closed', unit: 'yield', value: f.last != null ? f.last / 10 : null, base: f.prev != null ? f.prev / 10 : null,
       change, recent, day: dir(change, 1), now: dir(recent, 1), time: f.time, stale: live ? f.stale : false };
   };
   const priceRow = (key, label, sym, stand) => {
     const f = fund(sym);
-    if (!open && stand) return stand(null);
+    if (!open && stand) return stand();
     return { key, label, source: sym, mode: open ? 'live' : 'close', tag: open ? null : 'closed', unit: 'price', value: f.last, base: f.prev, change: f.pct, recent: open ? f.pctRecent : null, day: dir(f.pct), now: open ? dir(f.pctRecent) : null, time: f.time, stale: f.stale };
   };
   const futureRow = (key, label, root) => {
     const f = futures[root];
     return { key, label, source: f.contract ? '/' + f.contract : '/' + root, mode: 'live', tag: f.trading ? null : 'not trading now', unit: 'price', value: f.last, base: f.settle, change: f.pct, recent: f.pctRecent, day: dir(f.pct), now: dir(f.pctRecent), time: f.time, stale: f.stale };
   };
-  /** A row read from a future, flipped. `why` is added to the tag when this happens inside stock hours. */
-  const standIn = (key, label, root, words) => why => {
+  /** A row read from a future, flipped. */
+  const standIn = (key, label, root, words) => () => {
     const f = futures[root];
-    return { key, label, source: f.contract ? '/' + f.contract : '/' + root, mode: 'future', tag: 'from the ' + words + (why ? ' (' + why + ')' : ''), unit: 'price', value: null, base: f.settle, change: f.pct, recent: f.pctRecent,
+    return { key, label, source: f.contract ? '/' + f.contract : '/' + root, mode: 'future', tag: 'from the ' + words, unit: 'price', value: null, base: f.settle, change: f.pct, recent: f.pctRecent,
       day: flip(dir(f.pct)), now: flip(dir(f.pctRecent)), time: f.time, stale: f.stale, trading: f.trading };
   };
 
@@ -103,7 +105,7 @@ export function macroBoard({ now, open, quotes = {}, minute = {}, daily = {}, sa
   else if (state === 'mixed') words.push(`Mixed: the 10-year yield is ${DAY_WORD[y.day]} and ${NOW_WORD[y.now]} over the last ${minutes} minutes; the dollar is ${DAY_WORD[d.day]} and ${NOW_WORD[d.now]}.`);
   else words.push(viaFutures.some(r => !r.trading) ? 'No read: the note and euro futures are not trading now (daily break, weekend or holiday).' : 'No read yet: waiting for the 10-year yield and the dollar, today and ' + minutes + ' minutes ago.');
   if (viaFutures.length === 2) words.push('Read from the 10-year note and euro futures, flipped, because the stock market is closed.');
-  else if (viaFutures.length === 1) words.push('The yield side is read from the 10-year note future, flipped: the yield index is not updating (it stops at 2:00 PM CT).');
+  else if (viaFutures.length === 1) words.push('The yield side is read from the 10-year note future, flipped: the yield index stops at 2:00 PM CT.');
 
   // Credit: junk bonds falling while QQQ rises. Regular hours only.
   const hyg = fund('HYG').pct, qqq = board.benchmark.pct, eps = 1e-9;
