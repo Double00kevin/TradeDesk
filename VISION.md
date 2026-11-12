@@ -9,7 +9,7 @@ Kevin day trades stocks (long-only momentum, Schwab IRA) and ES/NQ futures equal
 - **See it on screen.** Every number the wingman talks about is visible to Kevin too, so he learns to read it himself.
 - **One module at a time.** Build it, trade with it in real sessions, then build the next. No big-bang rewrites.
 - **Every module is a widget.** Each build is its own panel that Kevin can place, pop out and save into any layout. A widget works alone: it never needs another widget to be open. Layouts are arranged by Kevin, not built by Claude.
-- **Free data first.** Schwab Trader API and Rithmic first; free public sources (SEC EDGAR, Nasdaq halts, FRED) are allowed too. This replaces the old Nov 3 "Rithmic and Schwab only" scope. A paid feed needs Kevin's OK, with the cost stated.
+- **Free data first.** Schwab Trader API and Rithmic first; free public sources (SEC EDGAR, Nasdaq halts, FRED) are allowed too. A paid feed needs Kevin's OK, with the cost stated.
 - **Fails safe.** If the desk breaks, thinkorswim still has everything. Trading never depends on TradeDesk.
 - **Kevin's own studies and drawings.** Custom studies and a full drawing toolbox are core, not extras.
 
@@ -19,8 +19,6 @@ Kevin day trades stocks (long-only momentum, Schwab IRA) and ES/NQ futures equal
 2. **Premarket prep and scanner:** what's moving, and is it worth working?
 3. **Work the trade:** one name up close. Orders go through thinkorswim.
 4. **Journal:** review it after the close.
-
-The same flow serves stocks and ES/NQ futures equally.
 
 ## Three areas (Kevin, 2026-11-11)
 
@@ -36,7 +34,7 @@ Starting values, changeable in each panel's settings.
 - **A/D:** green = higher than 15 minutes ago and positive; red = lower and negative. NYSE drives the ES read, Nasdaq the NQ read.
 - **Fear:** green = VIX below today's open and lower than 15 minutes ago; red = above and higher. Term structure: VIX against VIX3M.
 
-Otherwise yellow. Outside regular hours, prices are the session close.
+Otherwise yellow. Outside regular hours, prices are the session close, and so are the futures ratios (NQ ÷ QQQ, ES ÷ SPY) on the board and the charts.
 
 ## Layouts
 
