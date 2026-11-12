@@ -104,7 +104,7 @@ test('the ratio at the close: the future\'s price in the minute of the ETF\'s la
   const held = await closeRatio(api, '/NQ', 'QQQ', NOW, candle(last, 690.38)); assert.equal(held.ratio, r.ratio); assert.equal(asked.length, 3, 'the ETF bar the caller holds is not asked again');
   assert.equal(await closeRatio({ priceHistory: async sym => sym === 'QQQ' ? { candles: [candle(last, 690.38)] } : { candles: [candle(last - 30 * MIN, 28000)] } }, '/NQ', 'QQQ', NOW), null, 'no future price near the close: no ratio');
   assert.equal(await closeRatio({ priceHistory: async () => ({ candles: [] }) }, '/NQ', 'QQQ', NOW), null);
-  assert.equal(await closeRatio(api, '/NQ', 'QQQ', NOW + 6 * 86400e3), null, 'a close from six days ago is not the last session's');
+  assert.equal(await closeRatio(api, '/NQ', 'QQQ', NOW + 6 * 86400e3), null, 'a close from six days ago is not the last session');
 });
 
 test('reader: the futures ride in the one quote request; outside stock hours the close ratios are read once', async () => {
