@@ -34,7 +34,7 @@ Starting values, changeable in each panel's settings.
 - **A/D:** green = higher than 15 minutes ago and positive; red = lower and negative. NYSE drives the ES read, Nasdaq the NQ read.
 - **Fear:** green = VIX below today's open and lower than 15 minutes ago; red = above and higher. Term structure: VIX against VIX3M.
 
-Otherwise yellow. Outside regular hours, prices are the session close, and so are the futures ratios (NQ ÷ QQQ, ES ÷ SPY) on the board and the charts.
+Otherwise yellow. Outside regular hours, prices are the session close, and so are the futures ratios (NQ ÷ QQQ, ES ÷ SPY) on the board and the charts. Futures change is from the prior settlement.
 
 ## Layouts
 
