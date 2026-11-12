@@ -2141,4 +2141,12 @@ What the real API returned when asked through the running desk (`schwab-look`). 
 - **Market-hours recheck (2026-11-12, 08:34 CT, four minutes after the open):**
   - $UVOQE (Nasdaq up volume) still returned the overflow value as a quote, and its 1-minute history gave 173,974,208,512 for the 08:34 bar, which is not a real volume either (down volume was 1.74 billion). $DVOQE, $UVOL and $DVOL were normal. So Nasdaq VOLD cannot be taken from Schwab's up volume, in or out of market hours; the Internals panel shows "bad data" for it.
   - /ES, /NQ, /RTY and /YM matched the Futures panel within one tick a few seconds apart; the prior settlement had changed overnight to the 2026-11-11 settlement (ES 7640.5).
+- **Macro panel samples (2026-11-12, 13:05 to 13:20 CT, regular hours):**
+  - $TNX (10-year) and $TYX (30-year) come back typed INDEX with `lastPrice` = the yield × 10 (51.13 = 5.113%), a `tradeTime` that steps every 10 to 20 seconds and no `quoteTime`. `closePrice` is the prior day's last value (49.98). Both have 1-minute bars (volume 0) and daily bars.
+  - Their 1-minute bars run 7:20 AM to 2:00 PM CT: asked without extended hours, the day before held 330 bars (8:30 AM to 1:59 PM CT); asked with them, today started 70 minutes earlier. So the yield indexes stop an hour before the stock close.
+  - 2026-11-11 was Veterans Day (bond market closed, stocks open): $TNX sat at 49.98 in every bar that day.
+  - UUP trades thinly: its last trade was 37 seconds old at one sample and its quote 14 seconds old at another, with the feed fine. HYG and QQQ were current to the second.
+  - /CL, /GC, /BTC, /ZN and /6E answer in real time, keyed by the front contract (/CLZ26, /GCZ26, /BTCX26, /ZNZ26, /6EZ26: bitcoin's front month is the current month). `closePrice` is the prior settlement and `netChange` is last − that (/CL 88.62 against 86.53; /ZN 105.390625 against 106.03125).
+  - All five have 1-minute history through the night: 30 hours asked gave /ZN 1,658 bars, /6E 1,733, /CL 1,739, /GC 1,741 and /BTC 1,289 (bitcoin skips quiet minutes).
+  - Already known that day: $DXY, /DX and every 2-year yield symbol tried are invalid.
 - **No symbol bug in the desk** (checked 2026-11-09): the running desk (`server/desk/schwab.mjs`) already takes `$` and `/` symbols. Asked live through its `schwab-look` command, it returned quotes for $TICK, $ADVN, $VIX, $TNX, /ES and /NQ and 391 one-minute $TICK bars. The refusal was in the old Python probe tool, which the desk never used.

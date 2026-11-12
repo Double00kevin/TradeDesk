@@ -38,7 +38,7 @@ Otherwise yellow. Outside regular hours, prices are the session close, as are th
 
 **Futures board:** change from prior settlement; strength: day rank plus last 15 minutes. **Sectors and Themes:** ranked by today’s change; lists editable.
 
-**Macro (2026-11-12):** 10-year and 30-year yields, dollar (UUP), oil, gold, bitcoin, junk bonds (HYG). Headwind = 10-year yield and dollar both up today and rising over 15 minutes; tailwind = both down and falling; otherwise mixed. "Credit not confirming" when HYG is down 0.10% or more with QQQ up 0.10% or more. Outside stock hours the yield and dollar rows read the 10-year note and euro futures, flipped and labelled (a deliberate exception).
+**Macro (2026-11-12):** 10-year and 30-year yields, dollar (UUP), oil, gold, bitcoin, junk bonds (HYG). Headwind = 10-year yield and dollar both up today and rising over 15 minutes; tailwind = both down and falling; otherwise mixed. "Credit not confirming" when HYG is down 0.10% or more with QQQ up 0.10% or more. Outside stock hours the yield and dollar rows read the 10-year note and euro futures, flipped and labelled (a deliberate exception); the yield row too after 2:00 PM CT, when its index stops.
 
 ## Layouts
 
@@ -55,14 +55,14 @@ These are the default definitions; Kevin may change them to match his thinkorswi
 
 | Module | What it shows | Status |
 |---|---|---|
-| Watch panels | Regime, Anchors, Internals, Fear, Futures, Sectors, Themes. Kevin’s three checks show green, yellow or red. The panels show; the size call stays Kevin’s | **Built**; in real-session trial. Macro planned; mega-caps to build |
+| Watch panels | Regime, Anchors, Internals, Fear, Futures, Sectors, Themes, Macro. Kevin’s three checks show green, yellow or red. The panels show; the size call stays Kevin’s | **Built**; in real-session trial. Mega-caps to build |
 | Scanner and watchlist | One scan engine (keeps a list of stocks fresh, filters and sorts it); each scan is a saved set of filters on it. Momo scan: price $2–250, % change ≥ 5, pace RVOL ≥ 2, dollar volume ≥ $5M, float under ~100M; columns like gap %, premarket volume, % from HOD, VWAP distance, ATR used | **To build from scratch.** Whole-market scan and float may need a paid source |
 | Premarket prep | Gappers, premarket volume, key levels, Kevin's plan | Prep panel exists (prior-session levels + plan notes); gappers **to build** as a scan on the scanner engine |
 | News, filings, calendars | Headlines, SEC filings, halts, economic and earnings calendars | **To build.** SEC EDGAR, Nasdaq halts and FRED are free; real-time headlines may cost money |
 | Journal | Trades, P/L, review notes | Built |
 | AI wingman | Claude reads the desk's live data (breadth, scanner hits, levels, the chart Kevin is on) and talks it through | **To build.** Read-only connection from Claude Desktop / Claude Code to the desk; no order tools, ever |
 
-The trade widgets (charts, studies, drawings, book, tape, footprint and the rest) are built; see "Built" in [NOTES.md](NOTES.md).
+The trade widgets are built; see [NOTES.md](NOTES.md).
 
 ## When a module is done
 
