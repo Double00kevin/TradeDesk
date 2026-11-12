@@ -52,6 +52,13 @@ test('change from the prior settlement, the day rank, and the frozen ratios outs
   assert.deepEqual(b.ratios.map(r => [r.future, r.etf, r.mode, r.at, r.session, r.stale]), [['NQ', 'QQQ', 'close', ct(11, 15), '2026-11-11', false], ['ES', 'SPY', 'close', ct(11, 15), '2026-11-11', false]]);
   assert.equal(b.ratios[0].ratio, 28459 / 690.38, 'the close ratio, not the after-hours 28196.5 ÷ 683.44');
   assert.deepEqual(b.words.slice(0, 2), ['All four are up on the day: a broad move.', 'NQ is strongest and YM is weakest, 0.71 percentage points apart.']);
+  // After a desk restart the reader has not seen the settlement change. A settlement next to the future's price at the close
+  // is the new one all the same (the real numbers from 6:39 PM CT that evening).
+  const settled = readQuotes(reply()); settled['/ES'].prevClose = 7640.5; settled['/NQ'].prevClose = 28473.25; settled['/RTY'].prevClose = 2853.7; settled['/YM'].prevClose = 52578;
+  const atClose = { NQ: { ...FROZEN.NQ, future: 28484 }, ES: { ...FROZEN.ES, future: 7642.5 } };
+  const restarted = futuresBoard({ now: NOW, rth: false, quotes: settled, frozen: atClose });
+  assert.equal(restarted.settlement, 'in'); assert.equal(restarted.notes.length, 0); assert.equal(restarted.rows[0].change, 7608.75 - 7640.5);
+  assert.equal(futuresBoard({ now: NOW, rth: false, quotes: settled, frozen: { NQ: atClose.NQ } }).settlement, 'pending', 'without both close prices it stays cautious');
   const waiting = futuresBoard({ now: NOW, rth: false, quotes: readQuotes(reply()), frozen: {} });
   assert.deepEqual(waiting.ratios.map(r => [r.mode, r.ratio]), [['none', null], ['none', null]], 'no close prices yet: nothing is made up');
 });

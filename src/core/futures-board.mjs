@@ -86,7 +86,11 @@ export function futuresBoard({ now, rth, quotes = {}, samples = {}, frozen = {},
     return z?.ratio > 0 ? { future, etf, mode: 'close', ratio: z.ratio, futurePrice: z.future, etfPrice: z.etf, at: z.at, session: z.session, stale: false }
       : { future, etf, mode: 'none', ratio: null, futurePrice: null, etfPrice: null, at: null, session: null, stale: false };
   });
-  const settlement = rows.some(r => settlementState(now, settleChangedAt[r.root] ?? null) === 'pending') ? 'pending' : 'in';
+  // The settlement of these futures is struck at the stock close: one within 0.2 % of the future's price at that close is
+  // the new one (seen 2026-11-11: ES settled 7640.5 against 7642.5 at the close, NQ 28473.25 against 28484; the day-before's
+  // was 1.3 % away). This is how the board knows after a desk restart, when the reader did not see the change happen.
+  const atClose = RATIO_PAIRS.every(({ future }) => { const z = frozen[future], s = rows.find(r => r.root === future)?.settle; return z?.future > 0 && s != null && Math.abs(s - z.future) / z.future <= 0.002; });
+  const settlement = !atClose && rows.some(r => settlementState(now, settleChangedAt[r.root] ?? null) === 'pending') ? 'pending' : 'in';
   const notes = [];
   if (settlement === 'pending') notes.push('Change may still be measured from the day-before\'s settlement: Schwab brings in the new one between about 6 and 7:30 PM CT.');
   for (const r of rows) {

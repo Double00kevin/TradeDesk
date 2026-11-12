@@ -161,7 +161,8 @@ export function createFuturesPanel(ctx: DeskContext, state: any, doc: Document, 
   return watchPanel(ctx, state, doc, title, 'futures', 'Futures', (s, d) => {
     const f = s.futures; if (!f) return [h('div', { class: 'dim breadth-wait', doc: d }, 'Waiting for the futures numbers from Schwab…')];
     const mark = (text: string, cls: string) => h('span', { class: 'breadth-mark ' + cls, doc: d }, text);
-    const pct = (v: number | null) => v == null ? h('span', { class: 'dim', doc: d }, '—') : h('span', { class: v > 0 ? 'breadth-up' : v < 0 ? 'breadth-down' : '', doc: d }, signed(v, 2) + '%');
+    // Rounded first, so a move too small to show reads 0.00%, not −0.00%.
+    const pct = (raw: number | null) => { if (raw == null) return h('span', { class: 'dim', doc: d }, '—'); const v = Math.round(raw * 100) / 100 || 0; return h('span', { class: v > 0 ? 'breadth-up' : v < 0 ? 'breadth-down' : '', doc: d }, signed(v, 2) + '%'); };
     const table = h('table', { class: 'breadth-table', doc: d }, h('tr', { doc: d }, ...['', 'Last', 'Change', '%', 'Day rank', f.minutes + ' min'].map(x => h('th', { doc: d }, x))));
     for (const r of f.rows) {
       table.append(h('tr', { doc: d },
