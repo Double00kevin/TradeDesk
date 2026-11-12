@@ -86,7 +86,8 @@ function Ensure-Dependencies([string]$node, [switch]$Force) {
   }
 }
 function Ensure-UiBuild([string]$node, [switch]$Force) {
-  $sources = @('src', 'desk.html', 'desk-popout.html', 'index.html', 'workspace.html', 'workspace-panel.html', 'workspace-popout.html', 'vite.config.ts', 'package-lock.json') | ForEach-Object { Join-Path $Repo $_ }
+  # datacalendar: the exchange calendar is built into the screen (srcdeskcalendar-install.ts), so a new table needs a new build.
+  $sources = @('src', 'datacalendar', 'desk.html', 'desk-popout.html', 'index.html', 'workspace.html', 'workspace-panel.html', 'workspace-popout.html', 'vite.config.ts', 'package-lock.json') | ForEach-Object { Join-Path $Repo $_ }
   $built = Join-Path $Repo 'dist\desk.html'
   if ($Force -or -not (Test-Path $built) -or (Newest $sources) -gt (Get-Item $built).LastWriteTime) {
     Say 'Building the desk UI...' 'Cyan'
