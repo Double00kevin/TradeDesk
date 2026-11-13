@@ -42,10 +42,11 @@ const pctOf = (now, then) => usable(now) && usable(then) && then > 0 ? (now / th
 
 /**
  * One board (Sectors or Themes).
- *   open       regular hours now. Outside them every price is the session's close (its last regular-hours minute), like the
- *              other watch panels, and "the last N minutes" is the last N minutes of that session.
+ *   open       regular hours now. Outside them every price is the session's close: Schwab's regular-hours close (the closing
+ *              print, which the last minute bar does not hold), or the last regular-hours minute when Schwab gives none or
+ *              gives one more than 1% away from it. "The last N minutes" is the last N minutes of that session.
  *   funds      [{ symbol, label, group }]      benchmark   the fund they are measured against (SPY or QQQ)
- *   quotes     { symbol: { last, prevClose, t } }
+ *   quotes     { symbol: { last, prevClose, t, regularLast } }
  *   minute     { symbol: the newest regular-hours session's 1-minute bars }   (VWAP from the 8:30 CT open, the price N minutes ago)
  *   daily      { symbol: completed daily bars, oldest first }                  (the close before the session shown)
  */
@@ -55,7 +56,8 @@ export function rotationBoard({ now, open, funds, benchmark, quotes = {}, minute
   const asOf = open ? now : bench.length ? bench.at(-1).datetime + 60e3 : now;
   const one = ({ symbol, label, group }) => {
     const b = bars(symbol), q = quotes[symbol], lastBar = b.at(-1);
-    const last = open ? (usable(q?.last) ? q.last : null) : lastBar?.close ?? null;
+    const official = usable(q?.regularLast) && lastBar && Math.abs(q.regularLast / lastBar.close - 1) < 0.01 ? q.regularLast : null; // seen 2026-11-13: up to 0.08% from the last minute
+    const last = open ? (usable(q?.last) ? q.last : null) : official ?? lastBar?.close ?? null;
     // The close before the session shown: from the daily bars, so it is still right before the next open, when Schwab's own
     // "previous close" has already moved on to the session shown. Schwab's is used only on that session's own day.
     const before = (daily[symbol] || []).filter(d => nyDay(d.datetime) < sessionDay).at(-1)?.close;

@@ -132,3 +132,13 @@ test('the reader: the funds ride in the one quote request; their history is aske
   const plain = new BreadthReader({ api: () => api, connected: () => true, settings: () => undefined, now: () => now });
   assert.equal(plain.fundSymbols().length, 44, 'the 37 funds and the 7 mega-cap stocks'); assert.equal(plain.snapshot().rotation.themes.rows.length, 26); assert.equal(plain.snapshot().rotation.sectors.rows.length, 11);
 });
+
+test('outside regular hours the price is Schwab\'s official close, not the last minute before the bell (seen 2026-11-13)', () => {
+  const open = Date.UTC(2026, 10, 13, 14, 30), min = (i, close) => ({ datetime: open + i * 60e3, open: close, high: close, low: close, close, volume: 1000 });
+  const minute = { SPY: [min(0, 700), min(389, 701)], META: [min(0, 630), min(389, 641.99)] }, daily = { META: [{ datetime: Date.UTC(2026, 10, 12, 5), close: 623.61 }] };
+  const board = q => rotationBoard({ now: open + 400 * 60e3, open: false, funds: [{ symbol: 'META', label: 'Meta', group: '' }], benchmark: 'SPY', quotes: { META: q }, minute, daily }).rows[0];
+  assert.equal(board({ last: 638.38, regularLast: 641.69 }).last, 641.69); assert.ok(Math.abs(board({ last: 638.38, regularLast: 641.69 }).pct - (641.69 / 623.61 - 1) * 100) < 1e-9);
+  assert.equal(board({ last: 638.38 }).last, 641.99, 'no regular close from Schwab: the last minute');
+  assert.equal(board({ last: 638.38, regularLast: 600 }).last, 641.99, 'a regular close more than 1% from the last minute is not trusted');
+  assert.equal(rotationBoard({ now: open + 100 * 60e3, open: true, funds: [{ symbol: 'META', label: 'Meta', group: '' }], benchmark: 'SPY', quotes: { META: { last: 640, regularLast: 641.69, t: open + 100 * 60e3 } }, minute, daily }).rows[0].last, 640, 'in regular hours: the live price');
+});
