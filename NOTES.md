@@ -27,7 +27,7 @@ Rewrite this page in place. Keep it under 700 words. Claude trims it at the end 
 ## Decisions (Kevin)
 
 - Prove the desk alongside building; no separate "prove first" phase.
-- Momo and premarket gappers are two scans on one engine ([VISION.md](VISION.md)).
+- Scanner parked (2026-11-13): thinkorswim's stays. Schwab's API has only top-10 lists and no filters ([findings](docs/SCHWAB_TRADER_API_REFERENCE.md#live-test-findings)). Float is free from Schwab (`marketCapFloat`, in shares).
 - Working habits (2026-11-10): one job per thread. For every change Claude says what changed, why, what it affects, and what was and was not checked.
 - Chart gamma levels (2026-11-11): NQ from QQQ, ES from SPY, always; NDX/SPX route off.
 - Themes (2026-11-12): one fund per theme; Kevin’s own stock baskets later, quantum first.
@@ -36,14 +36,11 @@ Rewrite this page in place. Keep it under 700 words. Claude trims it at the end 
 ## Next (each starts with a planning talk)
 
 1. **Watch panels** (nine; Mega-caps new). In real-session trial. Unseen: Macro and Mega-caps on a weekend. Open: the exchange calendar ends 2028-01-02 (crypto futures 2027-01-03; 2027 times not yet re-read against CME's page); Nasdaq VOLD shows "bad data" (Schwab's up volume is junk; estimate undecided).
-2. **Scanner (optional; worst case Kevin keeps thinkorswim's).** From scratch, in phases. First, free live tests: stocks per Schwab request, how often, and whether it carries average volume, float and premarket volume. Then A: engine plus one simple scan. B: filters and the momo scan. C: premarket gappers, plus premarket high/low chart lines.
-3. **News, filings, halts and calendars.** Free sources first.
-4. **AI wingman.** Read-only.
-- Later: Kevin's small desk tweaks.
+2. **News, filings, halts and calendars.** Free sources first.
+3. **AI wingman.** Read-only.
+- Later: a card for the stock on the chart (float, volume against average, distance from the high); premarket high/low chart lines; Kevin's small desk tweaks; keep Rithmic's own error text in the desk log.
 
 ## Open questions (decide when that module comes up)
 
-- Float: is Schwab's `marketCapFloat` usable, or is a paid source needed (about $19–29/mo)?
 - Real-time headlines: free option unverified; paid about $99/mo.
-- Whole-market scan: is Schwab enough, or is a paid feed needed (about $99–199/mo)?
 - Journal: how thinkorswim trades get in (CSV export, or Schwab account data with Kevin's OK).
