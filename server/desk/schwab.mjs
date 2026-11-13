@@ -163,7 +163,8 @@ export class SchwabApi {
     if (!res.ok) throw Error('http-' + res.status);
     return res.json();
   }
-  quotes(symbols) { return this.get('/marketdata/v1/quotes', { symbols: symbols.join(','), fields: 'quote,reference' }); }
+  // `regular` carries the regular-hours last price: the close the Mega-caps panel measures a premarket or after-hours move from.
+  quotes(symbols) { return this.get('/marketdata/v1/quotes', { symbols: symbols.join(','), fields: 'quote,reference,regular' }); }
   /** Candles; needPreviousClose adds previousClose / previousCloseDate (the previous-close change). */
   history(symbol, type, startMs, endMs, frequency = 1) {
     return type === 'daily'
