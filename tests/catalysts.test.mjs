@@ -7,7 +7,7 @@ import { classifyFiling, delayStats, deskStocks, groupFilings, haltReason, haltV
 import { CatalystReader, NASDAQ_HALTS, NYSE_HALTS, SEC_CURRENT, SEC_SUBMISSIONS, SEC_TICKERS } from '../server/desk/catalysts.mjs';
 
 const fx = (name, enc = 'utf8') => readFileSync(new URL('./fixtures/catalysts/' + name, import.meta.url), enc);
-const ATOM = fx('sec-current.atom', 'latin1'), ATOM2 = fx('sec-current-p2.atom', 'latin1'), TICKERS = fx('sec-tickers.json'), SUB = fx('sec-sub-fact.json'), HALTS = fx('nasdaq-halts.xml'), NYSE = fx('nyse-halts.txt');
+const ATOM = fx('sec-current.atom', 'latin1'), ATOM2 = fx('sec-current-p2.atom', 'latin1'), TICKERS = fx('sec-tickers.json'), SUB = fx('sec-sub-fact.json'), HALTS = fx('nasdaq-halts.xml'), NYSE = fx('nyse-halts.sample');
 const SAMPLED = Date.parse('2026-11-13T19:18:40Z'); // when the samples were taken (2:18:40 PM New York)
 
 test('New York clock times become moments, in winter and summer; the SEC publishes 6 AM to 10 PM on weekdays', () => {
