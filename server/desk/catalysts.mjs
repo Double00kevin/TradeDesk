@@ -44,7 +44,7 @@ export class CatalystReader {
   settingsChanged() { this.sec.tryAt = 0; this.dirty = true; if (this.timer) void this.tick(); }
 
   async get(url, { sec = false, text = 'utf-8' } = {}) {
-    const r = await this.fetch(url, { headers: { 'user-agent': sec ? 'TradeDesk personal desk ' + this.cfg().contact : 'TradeDesk personal desk', accept: '*/*' } });
+    const r = await this.fetch(url, { headers: { 'user-agent': sec ? 'TradeDesk personal desk ' + this.cfg().contact : 'TradeDesk personal desk', accept: '*/*' }, signal: AbortSignal.timeout(20000) });
     if (!r.ok) throw new HttpError(r.status);
     return new TextDecoder(text).decode(await r.arrayBuffer());
   }
@@ -157,7 +157,7 @@ export class CatalystReader {
     const rows = [...this.filings.values()].map(f => this.filingRow(f, mine)).sort((a, b) => b.at - a.at);
     const stale = (s, limit) => s.state === 'ok' && now - s.lastOk > limit;
     return {
-      at: now, mine: [...mine], settings: { symbols: cfg.symbols, contactSet: Boolean(cfg.contact) },
+      at: now, mine: [...mine], settings: { symbols: cfg.symbols, contactSet: Boolean(cfg.contact), newsOn: cfg.newsOn },
       filings: { state: stale(this.sec, 30e3) ? 'stale' : this.sec.state, note: this.sec.note, lastOk: this.sec.lastOk || null, delay: delayStats(this.sec.delays), total: this.filings.size,
         mine: rows.filter(r => r.mine).slice(0, 300),
         offerings: rows.filter(r => r.kind === 'offering' && now - r.at < DAY * 3).slice(0, 300) },

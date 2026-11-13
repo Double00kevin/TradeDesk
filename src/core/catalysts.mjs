@@ -214,11 +214,12 @@ export function delayStats(ms) {
   return { n: v.length, median: at(0.5), p90: at(0.9), max: Math.round(v.at(-1) / 1000) };
 }
 const TICKER = /^[A-Z][A-Z0-9.\-]{0,9}$/;
-/** The saved settings: the SEC contact address and Kevin's extra tickers. */
+/** The saved settings: the SEC contact address, Kevin's extra tickers and the optional headline feeds he has switched on. */
 export function normaliseCatalystSettings(s) {
   const contact = typeof s?.contact === 'string' && /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(s.contact.trim()) ? s.contact.trim() : '';
   const symbols = [...new Set((Array.isArray(s?.symbols) ? s.symbols : []).map(x => String(x).trim().toUpperCase()).filter(x => TICKER.test(x)))].slice(0, 60);
-  return { contact, symbols };
+  const newsOn = [...new Set((Array.isArray(s?.newsOn) ? s.newsOn : []).map(String).filter(x => /^[a-z]{2,20}$/.test(x)))].slice(0, 12); // optional headline feeds switched on (src/core/news.mjs)
+  return { contact, symbols, newsOn };
 }
 /** Tickers typed in a box: any mix of spaces, commas and lines. */
 export const tickersFromText = text => normaliseCatalystSettings({ symbols: String(text || '').split(/[\s,;]+/) }).symbols;

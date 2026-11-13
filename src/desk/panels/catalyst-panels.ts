@@ -3,10 +3,11 @@
 // as the backup). The panels show what was filed or halted and when; they never say what to do.
 
 import { h, ICONS, dialog, toast } from '../ui';
-import { subscribeCatalysts, type CatalystSnapshot } from '../catalysts-feed';
+import { subscribeCatalysts, subscribeNews, type CatalystSnapshot } from '../catalysts-feed';
 import type { DeskContext } from '../context';
 import type { Panel } from './panel';
 import { haltView, tickersFromText, KIND_WORD } from '../../core/catalysts.mjs';
+import { NEWS_FEEDS } from '../../core/news.mjs';
 
 const CT = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', hourCycle: 'h23', hour: '2-digit', minute: '2-digit', second: '2-digit' });
 const CT_DAY = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', month: 'short', day: 'numeric' });
@@ -17,7 +18,14 @@ const span = (ms: number) => { const s = Math.max(0, Math.round(ms / 1000)); ret
 const delayText = (d: any) => d?.n ? 'shown a median ' + d.median + ' s after the event (' + d.n + ' measured, worst ' + d.max + ' s)' : 'delay not measured yet';
 
 type Draw = (s: CatalystSnapshot, doc: Document, repaint: () => void) => (Node | string | null)[];
-type Extra = { part: 'filings' | 'halts'; source: string; tools?: (doc: Document, repaint: () => void) => Node[]; everyMs?: number };
+type Status = { text: string; warn: boolean; old: boolean };
+type Extra = { status: (s: CatalystSnapshot) => Status; subscribe?: typeof subscribeCatalysts; tools?: (doc: Document, repaint: () => void) => Node[]; everyMs?: number; quietMs?: number };
+/** The footer of a panel that reads one source (the SEC, or the halt lists). */
+const partStatus = (part: 'filings' | 'halts', source: string) => (s: CatalystSnapshot): Status => {
+  const p = s[part];
+  return p.state === 'ok' ? { text: source + ' · last answer ' + clock(p.lastOk) + ' CT · ' + delayText(p.delay) + (p.note ? ' · ' + p.note : ''), warn: false, old: false }
+    : { text: (p.state === 'closed' ? '' : 'NOT UPDATING: ') + (p.note || (p.state === 'stale' ? source + ' has stopped answering' : 'starting…')) + (p.lastOk ? ' Last answer ' + when(p.lastOk, s.at) + ' CT.' : ''), warn: p.state !== 'closed', old: ['stale', 'error', 'blocked'].includes(p.state) };
+};
 
 async function openSettings(ctx: DeskContext, s: CatalystSnapshot | null, doc: Document) {
   if (!s) { toast('Settings open once the desk has answered.', 'warn', doc); return; }
@@ -29,9 +37,11 @@ async function openSettings(ctx: DeskContext, s: CatalystSnapshot | null, doc: D
     h('p', { class: 'form-hint', doc }, 'Stocks already on the desk are followed without typing them' + (onDesk.length ? ': ' + onDesk.join(', ') + '.' : ' (there are none now).') + ' Up to 60 extra tickers.'),
     h('div', { class: 'form-label', doc }, 'Contact email for the SEC'), mail,
     h('p', { class: 'form-hint', doc }, 'The SEC asks every program that reads its filings to name a contact. The address is sent to the SEC with each request and to nobody else; it is saved on this PC only.'));
-  if (await dialog('Filings and halts settings', body, [{ id: 'save', label: 'Save', kind: 'primary' }, { id: 'close', label: 'Cancel' }], doc) !== 'save') return;
+  const optional = (NEWS_FEEDS as any[]).filter(f => f.ask).map(f => { const box = h('input', { type: 'checkbox', doc }) as HTMLInputElement; box.checked = (s.settings.newsOn || []).includes(f.id); return { id: f.id as string, box, row: h('label', { class: 'cat-option', doc }, box, ' ', f.name, h('span', { class: 'form-hint', doc }, ' ' + String(f.ask).replace(/^Off: /, ''))) }; });
+  body.append(h('div', { class: 'form-label', doc }, 'Optional headline feeds (off until you switch them on)'), ...optional.map(o => o.row));
+  if (await dialog('Filings, halts and news settings', body, [{ id: 'save', label: 'Save', kind: 'primary' }, { id: 'close', label: 'Cancel' }], doc) !== 'save') return;
   try {
-    await ctx.conn.request('catalysts-settings', { settings: { symbols: tickersFromText(box.value), ...(mail.value.trim() ? { contact: mail.value.trim() } : {}) } });
+    await ctx.conn.request('catalysts-settings', { settings: { symbols: tickersFromText(box.value), newsOn: optional.filter(o => o.box.checked).map(o => o.id), ...(mail.value.trim() ? { contact: mail.value.trim() } : {}) } });
     toast('Settings saved. A new ticker\'s filings of the last week fill in within a few seconds.', 'info', doc);
   } catch (e) { toast('Settings not saved: ' + (e as Error).message, 'error', doc); }
 }
@@ -42,18 +52,16 @@ function catalystPanel(ctx: DeskContext, state: any, doc: Document, title: (t: s
   const gear = h('button', { class: 'icon-button', html: ICONS.settings, title: 'Settings: your extra tickers and the SEC contact email', doc, onclick: () => void openSettings(ctx, last, doc) });
   const paint = () => {
     if (!last) { body.replaceChildren(h('div', { class: 'dim breadth-wait', doc }, 'Waiting for the desk…')); foot.textContent = ''; return; }
-    const p = last[extra.part], quiet = Date.now() - last.at > 15000, bad = quiet || !['ok', 'closed'].includes(p.state);
-    root.classList.toggle('breadth-old', quiet || p.state === 'stale' || p.state === 'error' || p.state === 'blocked');
+    const st = extra.status(last), quiet = Date.now() - last.at > (extra.quietMs || 15000);
+    root.classList.toggle('breadth-old', quiet || st.old);
     const top = body.scrollTop;
     body.replaceChildren(...draw(last, doc, paint).filter(Boolean) as Node[]);
     body.scrollTop = top;
-    foot.textContent = quiet ? 'NOT UPDATING: nothing from the desk for ' + Math.round((Date.now() - last.at) / 1000) + ' s'
-      : p.state === 'ok' ? extra.source + ' · last answer ' + clock(p.lastOk) + ' CT · ' + delayText(p.delay) + (p.note ? ' · ' + p.note : '')
-      : (p.state === 'closed' ? '' : 'NOT UPDATING: ') + (p.note || (p.state === 'stale' ? extra.source + ' has stopped answering' : 'starting…')) + (p.lastOk ? ' Last answer ' + when(p.lastOk, last.at) + ' CT.' : '');
-    foot.classList.toggle('warn', bad);
+    foot.textContent = quiet ? 'NOT UPDATING: nothing from the desk for ' + Math.round((Date.now() - last.at) / 1000) + ' s' : st.text;
+    foot.classList.toggle('warn', quiet || st.warn);
   };
   root.append(h('div', { class: 'panel-toolbar', doc }, h('span', { class: 'breadth-title', doc }, name), ...(extra.tools ? extra.tools(doc, paint) : []), h('span', { class: 'tb-spacer', doc }), gear), body, foot);
-  const off = subscribeCatalysts(ctx, s => { last = s; paint(); });
+  const off = (extra.subscribe || subscribeCatalysts)(ctx, s => { last = s; paint(); });
   const win = doc.defaultView || window, timer = win.setInterval(paint, extra.everyMs || 5000);
   title(name); paint();
   return { element: root, kind, state: () => ({ ...state }), dispose: () => { off(); win.clearInterval(timer); } };
@@ -92,7 +100,7 @@ export function createFilingsPanel(ctx: DeskContext, state: any, doc: Document, 
     return [f.state === 'off' ? h('div', { class: 'breadth-note', doc: d }, f.note) : null,
       h('div', { class: 'breadth-session', doc: d }, tab === 'mine' ? 'Your stocks: every filing of the last week. A sound plays for a new offering, company news or active big holder.' : 'Every company: filings that register or sell securities, last 3 days. The form does not say whether it is shares or debt; open the filing to see. No sound here.'),
       rows.length ? table : empty ? h('div', { class: 'dim breadth-wait', doc: d }, empty) : null];
-  }, { part: 'filings', source: 'SEC', tools: (d, repaint) => picker(d, state, 'tab', [['mine', 'My stocks', 'Filings for the stocks on the desk and your extra tickers'], ['offerings', 'Offerings, whole market', 'Any company that just filed to register or sell securities']], repaint) });
+  }, { status: partStatus('filings', 'SEC'), tools: (d, repaint) => picker(d, state, 'tab', [['mine', 'My stocks', 'Filings for the stocks on the desk and your extra tickers'], ['offerings', 'Offerings, whole market', 'Any company that just filed to register or sell securities']], repaint) });
 }
 
 const HALT_COLOUR: Record<string, string> = { volatility: 'yellow', news: 'red', regulatory: 'red', market: 'red' };
@@ -119,5 +127,33 @@ export function createHaltsPanel(ctx: DeskContext, state: any, doc: Document, ti
     const live = (s.halts.rows as any[]).filter(r => haltView(r, now).halted).length;
     return [h('div', { class: 'breadth-session', doc: d }, live + ' halted now · ' + s.halts.rows.length + ' on today\'s list. A volatility pause lasts 5 minutes and extends 5 minutes at a time when the stock cannot reopen in range. Your stocks are listed first and make a sound.'),
       rows.length ? table : h('div', { class: 'dim breadth-wait', doc: d }, s.halts.state === 'starting' ? 'Reading the halt list…' : all ? 'No halts on the list.' : 'Nothing is halted right now.')];
-  }, { part: 'halts', source: 'Halt list', everyMs: 1000, tools: (d, repaint) => picker(d, state, 'show', [['now', 'Halted now', 'Stocks halted now, and those reopened in the last 10 minutes'], ['all', 'All on the list', 'Every halt on today\'s list, reopened or not']], repaint) });
+  }, { status: partStatus('halts', 'Halt list'), everyMs: 1000, tools: (d, repaint) => picker(d, state, 'show', [['now', 'Halted now', 'Stocks halted now, and those reopened in the last 10 minutes'], ['all', 'All on the list', 'Every halt on today\'s list, reopened or not']], repaint) });
+}
+
+/** One line for the footer: how many headline feeds are answering, and which are not. */
+export function newsStatus(s: CatalystSnapshot): Status {
+  const every: any[] = s.sources || [], src = every.filter(x => x.state !== 'off'), off = every.length - src.length, bad = src.filter(x => !['ok', 'starting'].includes(x.state)), ok = src.filter(x => x.state === 'ok');
+  const newest = Math.max(0, ...ok.map(x => x.lastOk || 0));
+  return { text: ok.length + ' of ' + src.length + ' feeds answering' + (newest ? ' · last answer ' + clock(newest) + ' CT' : '') + (bad.length ? ' · NOT UPDATING: ' + bad.map(x => x.name + ' (' + (x.note || 'stopped answering') + ')').join('; ') : '') + (off ? ' · ' + off + ' switched off (settings)' : '') + ' · each feed is asked once a minute', warn: bad.length > 0, old: src.length > 0 && !ok.length && !src.some(x => x.state === 'starting') };
+}
+
+export function createNewsPanel(ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel {
+  return catalystPanel(ctx, state, doc, title, 'news', 'News', (s, d) => {
+    const tab = state.tab || 'mine', rows: any[] = tab === 'mine' ? s.mineItems : tab === 'macro' ? s.macro : s.items;
+    const table = h('table', { class: 'breadth-table cat-table', doc: d }, h('tr', { doc: d }, ...['Time (CT)', 'Stock', 'Headline', 'Source'].map(x => h('th', { doc: d }, x))));
+    for (const r of rows) {
+      const tip = r.title + '\n' + r.sources.join(', ') + ' · published ' + when(r.at, s.at) + ' CT' + (r.live ? '; shown here ' + Math.max(0, Math.round((r.seen - r.at) / 1000)) + ' s later' : '') + '\nClick to open the story in your browser';
+      table.append(h('tr', { class: 'clickable' + (r.mine && tab !== 'mine' ? ' cat-mine' : ''), title: tip, doc: d, onclick: () => { (d.defaultView || window).open(r.url, '_blank', 'noopener'); } },
+        h('td', { doc: d }, when(r.at, s.at)),
+        h('td', { doc: d }, ...(r.tickers.length ? r.tickers.slice(0, 3).flatMap((t: string, i: number) => [i ? ' ' : null, h('b', { class: 'cat-sym', title: 'Show ' + t + ' on the green link group', doc: d, onclick: (e: MouseEvent) => { e.stopPropagation(); showStock(ctx, t, d); } }, t)]) : [h('span', { class: 'dim', doc: d }, '—')]), r.tickers.length > 3 ? h('span', { class: 'dim', doc: d }, ' +' + (r.tickers.length - 3)) : null),
+        h('td', { class: 'cat-headline', doc: d }, r.press ? h('span', { class: 'cat-kind yellow', doc: d }, 'Press release') : null, r.press ? ' ' : null, r.title),
+        h('td', { class: 'dim', doc: d }, r.sources.join(', '))));
+    }
+    const mine: string[] = s.mine || [];
+    const note = tab === 'mine' ? 'Your stocks' + (mine.length ? ' (' + mine.join(', ') + ')' : '') + ': a sound plays for a new press release. A stock is matched only when the source names its ticker.'
+      : tab === 'macro' ? 'Macro squawk from FinancialJuice: economic numbers, the Fed, central banks, energy.' : 'Every headline with the same story from several sources shown once. No sound here.';
+    const fj = (s.sources || []).find((x: any) => x.id === 'financialjuice');
+    const empty = tab === 'macro' && fj?.state === 'off' ? 'The macro feed is switched off. ' + String(fj.note).replace(/^Off: /, '') + ' You can switch it on in this panel\'s settings.' : tab === 'mine' ? (mine.length ? 'No headlines for your stocks yet.' : 'No stocks to follow yet. Add a stock to the desk, or type tickers in this panel\'s settings.') : 'No headlines yet; the feeds are read over the first minute.';
+    return [h('div', { class: 'breadth-session', doc: d }, note), rows.length ? table : h('div', { class: 'dim breadth-wait', doc: d }, empty)];
+  }, { status: newsStatus, subscribe: subscribeNews, quietMs: 30000, tools: (d, repaint) => picker(d, state, 'tab', [['mine', 'My stocks', 'Headlines that name one of your stocks'], ['all', 'All', 'Every stock headline, newest first'], ['macro', 'Macro', 'Economic and central-bank squawk']], repaint) });
 }

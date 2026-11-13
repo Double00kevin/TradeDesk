@@ -60,7 +60,7 @@ Defaults; Kevin may change them to match his thinkorswim studies.
 | Watch panels | Regime, Anchors, Internals, Fear, Futures, Sectors, Themes, Macro, Mega-caps. Kevin’s three checks show green, yellow or red. The panels show; the size call stays Kevin’s | **Built**; in real-session trial |
 | Scanner | thinkorswim's scanner stays (Kevin, 2026-11-13): Schwab's API has no scan with filters, only top-10 lists. Kevin's momo scan there: price $2–250, % change ≥ 5, pace RVOL ≥ 2, dollar volume ≥ $5M, float under ~100M. Maybe later: a card for the stock on the chart (float, volume against average, distance from the high) | **Parked** |
 | Premarket prep | Gappers, premarket volume, key levels, Kevin's plan | Prep panel exists (prior-session levels + plan notes); gappers come from thinkorswim |
-| News, filings, calendars | Headlines, SEC filings, halts, economic and earnings calendars | Filings and Halts panels built (2026-11-13), free: the SEC's list and Nasdaq's halt list; a sound only for Kevin's own stocks. Headlines and calendars **to build** |
+| News, filings, calendars | Headlines, SEC filings, halts, economic and earnings calendars | Filings, Halts and News panels built (2026-11-13), free: the SEC's list, Nasdaq's halt list, headline feeds; a sound only for Kevin's own stocks. Calendars **to build** |
 | Journal | Trades, P/L, review notes | Built |
 | AI wingman | Claude reads the desk's live data (breadth, scanner hits, levels, the chart Kevin is on) and talks it through | **To build.** Read-only connection from Claude Desktop / Claude Code to the desk; no order tools, ever |
 

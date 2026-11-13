@@ -322,6 +322,8 @@ td.row-actions .icon-button { padding: 0 3px; }
 .cat-sym { cursor: pointer; }
 .cat-sym:hover { text-decoration: underline; }
 .cat-name { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+.cat-option { display: block; margin: 4px 0; }
+.cat-table td.cat-headline { white-space: normal; min-width: 260px; }
 .cat-kind { font-size: 11px; padding: 0 5px; border-radius: 3px; border: 1px solid var(--panelBorder); }
 .cat-kind.red { color: var(--danger); border-color: var(--danger); }
 .cat-kind.yellow { color: var(--warn); border-color: var(--warn); }

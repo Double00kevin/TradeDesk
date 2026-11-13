@@ -88,8 +88,8 @@ test('when a halt reopens: the list\'s time when given, else the next 5-minute m
 });
 
 test('settings, the desk\'s own stocks and the delay figures', () => {
-  assert.deepEqual(normaliseCatalystSettings({ contact: ' desk@example.com ', symbols: ['nvda', 'NVDA', 'brk.b', '$bad', '', 'TOOLONGTICKER'] }), { contact: 'desk@example.com', symbols: ['NVDA', 'BRK.B'] });
-  assert.deepEqual(normaliseCatalystSettings({ contact: 'not an address' }), { contact: '', symbols: [] }); assert.deepEqual(normaliseCatalystSettings(undefined), { contact: '', symbols: [] });
+  assert.deepEqual(normaliseCatalystSettings({ contact: ' desk@example.com ', symbols: ['nvda', 'NVDA', 'brk.b', '$bad', '', 'TOOLONGTICKER'] }), { contact: 'desk@example.com', symbols: ['NVDA', 'BRK.B'], newsOn: [] });
+  assert.deepEqual(normaliseCatalystSettings({ contact: 'not an address', newsOn: ['benzinga', 'benzinga', 'Bad One', 7] }), { contact: '', symbols: [], newsOn: ['benzinga'] }); assert.deepEqual(normaliseCatalystSettings(undefined), { contact: '', symbols: [], newsOn: [] });
   assert.deepEqual(tickersFromText('nvda, tsla\nPLTR  ; amd'), ['NVDA', 'TSLA', 'PLTR', 'AMD']);
   assert.deepEqual(deskStocks([{ id: 'rithmic|CME:ESZ6' }, { id: 'schwab|US:NVDA' }, { id: 'schwab|US:SPY' }, { id: 'schwab|US:NVDA' }, {}]), ['NVDA', 'SPY']);
   assert.deepEqual(delayStats([]), { n: 0, median: null, p90: null, max: null }); assert.deepEqual(delayStats([30e3, 10e3, 20e3, 200e3]), { n: 4, median: 30, p90: 200, max: 200 });
