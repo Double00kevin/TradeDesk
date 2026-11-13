@@ -68,7 +68,7 @@ export class BreadthReader {
     this.minute = {}; this.minuteAt = 0; this.daily = {}; this.dailyDay = ''; this.samples = { vix: [], adN: [], adQ: [] }; this.seeded = false;
     // Futures board: each future's recent prices, the ratios at the last close, and what the reader saw change.
     this.futSamples = Object.fromEntries([...FUTURES, ...MACRO_ROOTS].map(r => [r, []])); this.futSeeded = false;
-    this.macroSeeded = {}; this.macroSeedTryAt = {}; // Macro: which of its futures have their look-back history, and when each was last asked
+    this.macroHeld = null; this.macroSeeded = {}; this.macroSeedTryAt = {}; // Macro: which of its futures have their look-back history, and when each was last asked
     this.frozen = {}; this.frozenFor = null; this.frozenTryAt = 0;
     this.settle = {}; this.contracts = {}; this.rolled = {};
     // Sectors and Themes: each fund's session minute bars and daily bars, and when each was last asked for.
@@ -214,7 +214,8 @@ export class BreadthReader {
     const settleChangedAt = Object.fromEntries([...FUTURES, ...MACRO_ROOTS].map(r => [r, this.settle[r]?.at ?? null]));
     const funds = this.funds(), minute = { ...this.fundBars, ...this.minute }, daily = { ...this.fundDaily, ...this.daily };
     const board = (list, benchmark) => ({ ...rotationBoard({ now, open: state === 'open', funds: list, benchmark, quotes: this.quotes, minute, daily, minutes: s.settings.rotationMinutes, staleSeconds: s.settings.staleSeconds, feedStale: s.feedStale }), funds: list });
-    const macro = macroBoard({ now, open: state === 'open', quotes: this.quotes, minute, daily, samples: this.futSamples, settleChangedAt, minutes: s.settings.macroMinutes, creditHygPct: s.settings.creditHygPct, creditQqqPct: s.settings.creditQqqPct, movePct: s.settings.macroMovePct, moveYield: s.settings.macroMoveYield, staleSeconds: s.settings.staleSeconds, feedStale: s.feedStale });
+    const macro = macroBoard({ now, open: state === 'open', quotes: this.quotes, minute, daily, samples: this.futSamples, settleChangedAt, minutes: s.settings.macroMinutes, creditHygPct: s.settings.creditHygPct, creditQqqPct: s.settings.creditQqqPct, movePct: s.settings.macroMovePct, moveYield: s.settings.macroMoveYield, holdSeconds: s.settings.macroHoldSeconds, held: this.macroHeld, staleSeconds: s.settings.staleSeconds, feedStale: s.feedStale });
+    this.macroHeld = macro.hold; // the read shown, and the one waiting to replace it
     const megacaps = { ...megaBoard({ now, open: state === 'open', stocks: funds.megacaps, quotes: this.quotes, minute, daily, minutes: s.settings.rotationMinutes, staleSeconds: s.settings.staleSeconds, feedStale: s.feedStale }), funds: funds.megacaps };
     return { ...s, macro, megacaps, rotation: { sectors: board(funds.sectors, SECTOR_BENCHMARK), themes: board(funds.themes, THEME_BENCHMARK) }, futures: futuresBoard({ now, rth: state === 'open', quotes: this.quotes, samples: this.futSamples, frozen: this.frozen, settleChangedAt, rolled: this.rolled, minutes: s.settings.futuresMinutes, staleSeconds: s.settings.staleSeconds, feedStale: s.feedStale }) };
   }

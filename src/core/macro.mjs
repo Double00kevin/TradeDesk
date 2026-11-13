@@ -34,6 +34,18 @@ const shown = (v, digits) => v == null ? null : Math.round(v * 10 ** digits) / 1
 // `floor`: the smallest move that counts (the move over the last minutes only). Measured live on 2026-11-12: the 10-year note
 // future moves in steps of 0.015% and four in ten of its 15-minute moves were under 0.02%, so without a floor the read flickers.
 const dir = (v, digits = 2, floor = 0) => { const x = shown(v, digits); return x == null ? null : Math.abs(x) < floor - 1e-9 ? 0 : x > 0 ? 1 : x < 0 ? -1 : 0; }, flip = v => v == null ? null : -v || 0;
+const LABEL = { headwind: 'Headwind', tailwind: 'Tailwind', mixed: 'Mixed' };
+/**
+ * The read as shown: a new read (headwind, tailwind, mixed) replaces the one shown only after it has held for `seconds`.
+ * Seen live on 2026-11-13: the euro future's 15-minute move sat on the 0.02% floor and the read flipped twice in a minute.
+ * "No read" is never held back, in or out. `prev` is the record this returned last time (null at the start; one older than
+ * a minute is not used). Returns { shown, pending, since, at }: pending is the read waiting to take over, since when.
+ */
+export function holdRead(prev, raw, now, seconds) {
+  if (!prev || now - prev.at > 60e3 || !(seconds > 0) || raw === 'unknown' || prev.shown === 'unknown' || raw === prev.shown) return { shown: raw, pending: null, since: null, at: now };
+  const since = prev.pending === raw ? prev.since : now;
+  return now - since >= seconds * 1000 ? { shown: raw, pending: null, since: null, at: now } : { shown: prev.shown, pending: raw, since, at: now };
+}
 const DAY_WORD = { 1: 'up today', '-1': 'down today', 0: 'flat today' }, NOW_WORD = { 1: 'rising', '-1': 'falling', 0: 'flat' };
 
 /**
@@ -44,6 +56,7 @@ const DAY_WORD = { 1: 'up today', '-1': 'down today', 0: 'flat today' }, NOW_WOR
  *   daily     { symbol: completed daily bars, oldest first }
  *   samples   { CL: [{ t, v }], … }   each future's recent prices, oldest first (the look-back)
  *   settleChangedAt  { CL: ms | null, … }   when the reader last saw Schwab's prior settlement change
+ *   held, holdSeconds   the hold record returned last time (`hold`), and how long a new read must hold before it is shown
  * Each row: { key, label, source, mode, tag, value, base, change, recent, unit, day, now, time, stale }
  *   mode    'live'    the row's own number, updating
  *           'close'   its last close (stock market closed, or a yield index after its 2:00 PM CT stop)
@@ -53,7 +66,7 @@ const DAY_WORD = { 1: 'up today', '-1': 'down today', 0: 'flat today' }, NOW_WOR
  *              `now` is flat when the move is smaller than movePct (% moves) or moveYield (yields, in hundredths of a percent).
  *              Taken from the number as shown, so a move that shows as 0.00% is flat
  */
-export function macroBoard({ now, open, quotes = {}, minute = {}, daily = {}, samples = {}, settleChangedAt = {}, minutes = 15, creditHygPct = 0.1, creditQqqPct = 0.1, movePct = 0.02, moveYield = 0.5, staleSeconds = 20, feedStale = false }) {
+export function macroBoard({ now, open, quotes = {}, minute = {}, daily = {}, samples = {}, settleChangedAt = {}, minutes = 15, creditHygPct = 0.1, creditQqqPct = 0.1, movePct = 0.02, moveYield = 0.5, holdSeconds = 30, held = null, staleSeconds = 20, feedStale = false }) {
   const quiet = Math.max(staleSeconds * 1000, FUND_QUIET_MS);
   const board = rotationBoard({ now, open, funds: MACRO_FUNDS.map(symbol => ({ symbol, label: symbol, group: '' })), benchmark: MACRO_BENCHMARK, quotes, minute, daily, minutes, staleSeconds, feedStale });
   const fund = sym => board.rows.find(r => r.symbol === sym);
@@ -102,11 +115,13 @@ export function macroBoard({ now, open, quotes = {}, minute = {}, daily = {}, sa
   // The read: the 10-year yield and the dollar only. Oil, gold and bitcoin are context.
   const y = rows[0], d = rows[2], four = [y.day, y.now, d.day, d.now], viaFutures = [y, d].filter(r => r.mode === 'future');
   // A future that is not trading (daily break, weekend, holiday) gives no read: its last move is not a move now.
-  const state = viaFutures.some(r => !r.trading) || four.some(v => v == null) ? 'unknown' : four.every(v => v > 0) ? 'headwind' : four.every(v => v < 0) ? 'tailwind' : 'mixed';
-  const words = [];
-  if (state === 'headwind') words.push(`Headwind: the 10-year yield and the dollar are both up today and both rising over the last ${minutes} minutes.`);
-  else if (state === 'tailwind') words.push(`Tailwind: the 10-year yield and the dollar are both down today and both falling over the last ${minutes} minutes.`);
-  else if (state === 'mixed') words.push(`Mixed: the 10-year yield is ${DAY_WORD[y.day]} and ${NOW_WORD[y.now]} over the last ${minutes} minutes; the dollar is ${DAY_WORD[d.day]} and ${NOW_WORD[d.now]}.`);
+  const raw = viaFutures.some(r => !r.trading) || four.some(v => v == null) ? 'unknown' : four.every(v => v > 0) ? 'headwind' : four.every(v => v < 0) ? 'tailwind' : 'mixed';
+  const hold = holdRead(held, raw, now, holdSeconds), state = hold.shown, words = [];
+  const detail = raw === 'headwind' ? `the 10-year yield and the dollar are both up today and both rising over the last ${minutes} minutes.`
+    : raw === 'tailwind' ? `the 10-year yield and the dollar are both down today and both falling over the last ${minutes} minutes.`
+    : `the 10-year yield is ${DAY_WORD[y.day]} and ${NOW_WORD[y.now]} over the last ${minutes} minutes; the dollar is ${DAY_WORD[d.day]} and ${NOW_WORD[d.now]}.`;
+  if (raw !== 'unknown' && state === raw) words.push(LABEL[raw] + ': ' + detail);
+  else if (raw !== 'unknown') words.push(`${LABEL[state]}, may be changing: it switches to ${LABEL[raw]} if that holds for ${holdSeconds} seconds.`, 'Right now: ' + detail);
   else words.push(viaFutures.some(r => !r.trading) ? 'No read: the note and euro futures are not trading now (daily break, weekend or holiday).' : 'No read yet: waiting for the 10-year yield and the dollar, today and ' + minutes + ' minutes ago.');
   if (viaFutures.length === 2) words.push('Read from the 10-year note and euro futures, flipped, because the stock market is closed.');
   else if (viaFutures.length === 1) words.push('The yield side is read from the 10-year note future, flipped: the yield index stops at 2:00 PM CT.');
@@ -118,5 +133,5 @@ export function macroBoard({ now, open, quotes = {}, minute = {}, daily = {}, sa
 
   const notes = [];
   if (MACRO_ROOTS.some(r => futures[r].trading && settlementState(now, settleChangedAt[r] ?? null) === 'pending')) notes.push('The futures\' change may still be measured from the day-before\'s settlement: Schwab brings in the new one in the evening.');
-  return { minutes, movePct, moveYield, open, rows, read: { state, from: viaFutures.length === 2 ? 'futures' : viaFutures.length ? 'yield from the note future' : 'yield and dollar' }, credit, words, notes };
+  return { minutes, movePct, moveYield, holdSeconds, open, rows, hold, read: { state, raw, changing: hold.pending != null, from: viaFutures.length === 2 ? 'futures' : viaFutures.length ? 'yield from the note future' : 'yield and dollar' }, credit, words, notes };
 }

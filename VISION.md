@@ -17,7 +17,7 @@ Kevin day trades stocks (long-only momentum, Schwab IRA) and ES/NQ futures equal
 
 1. **Breadth:** is the market tradable, and how big? (Full size, half size, or stand aside.)
 2. **Premarket prep and scanner:** what's moving, and is it worth working?
-3. **Work the trade:** one name up close. Orders go through thinkorswim.
+3. **Work the trade:** one name up close; orders through thinkorswim.
 4. **Journal:** review it after the close.
 
 ## Three areas (Kevin, 2026-11-11)
@@ -38,13 +38,13 @@ Otherwise yellow. Outside regular hours, prices are the session close, as are th
 
 **Futures board:** change from prior settlement; strength: day rank plus last 15 minutes. **Sectors and Themes:** ranked by today’s change; lists editable.
 
-**Macro (2026-11-12):** 10-year and 30-year yields, dollar (UUP), oil, gold, bitcoin, junk bonds (HYG). Headwind = 10-year yield and dollar both up today and rising over 15 minutes; tailwind = both down and falling; otherwise mixed. A 15-minute move under 0.02% (yields: half a hundredth) is flat. "Credit not confirming" when HYG is down 0.10% or more with QQQ up 0.10% or more. Outside stock hours the yield and dollar rows read the 10-year note and euro futures, flipped and labelled; the yield row too after 2:00 PM CT, when its index stops. No read while those futures are not trading.
+**Macro (2026-11-12):** 10-year and 30-year yields, dollar (UUP), oil, gold, bitcoin, junk bonds (HYG). Headwind = 10-year yield and dollar both up today and rising over 15 minutes; tailwind = both down and falling; otherwise mixed. A 15-minute move under 0.02% (yields: half a hundredth) is flat. A new read shows only after holding 30 seconds. "Credit not confirming": HYG down 0.10% or more with QQQ up 0.10% or more. Outside stock hours the yield and dollar rows read the 10-year note and euro futures, flipped; the yield row too after 2:00 PM CT, when its index stops. No read while those futures are not trading.
 
 **Mega-caps (2026-11-13):** the seven biggest stocks against QQQ, each counting once; list editable. Narrow = QQQ up but fewer than half of them up. Outside regular hours their premarket or after-hours move shows beside the close, tagged.
 
 ## Layouts
 
-A layout is a saved arrangement of widgets. The first is **Default**; Kevin creates and names others. No built-in "stock desk" or "futures desk".
+A layout is a saved arrangement of widgets; the first is **Default**; Kevin creates and names others. No built-in "stock desk" or "futures desk".
 
 ## Terms
 

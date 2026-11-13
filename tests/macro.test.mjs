@@ -2,6 +2,7 @@
 // The prices are the real ones sampled on 2026-11-12 (docs/SCHWAB_TRADER_API_REFERENCE.md, live test findings).
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { holdRead } from '../src/core/macro.mjs';
 import { MACRO_FUNDS, MACRO_QUOTES, MACRO_ROOTS, macroBoard, macroContractOf } from '../src/core/macro.mjs';
 import { BREADTH_DEFAULTS, normaliseBreadthSettings } from '../src/core/breadth.mjs';
 import { BREADTH_QUOTES, BreadthReader, readQuotes } from '../server/desk/breadth.mjs';
@@ -174,4 +175,42 @@ test('a move too small to count is flat: under 0.02% for prices and half a hundr
   assert.equal(y(0.3 / 160).now, 0); near(y(0.3 / 160).recent, 0.3, 1e-6); assert.equal(y(0.5 / 160).now, 1); assert.equal(y(-0.5 / 160).now, -1);
   assert.equal(row(macroBoard({ ...market(at, { tnxStep: 0.3 / 160 }), moveYield: 0 }), 'yield10').now, 1);
   assert.equal(macroBoard(market(at, { tnxStep: 0.3 / 160 })).read.state, 'mixed');
+});
+
+test('the read changes only after the new one has held 30 seconds; a flip that goes back is never shown; the time is a setting', () => {
+  assert.equal(BREADTH_DEFAULTS.macroHoldSeconds, 30); assert.equal(normaliseBreadthSettings({ macroHoldSeconds: 0 }).macroHoldSeconds, 0); assert.equal(normaliseBreadthSettings({ macroHoldSeconds: 999 }).macroHoldSeconds, 30);
+  const T = OPEN + 60 * MIN; let h = holdRead(null, 'headwind', T, 30);
+  assert.deepEqual(h, { shown: 'headwind', pending: null, since: null, at: T }, 'the first read is shown at once');
+  h = holdRead(h, 'mixed', T + 1000, 30); assert.deepEqual([h.shown, h.pending, h.since], ['headwind', 'mixed', T + 1000]);
+  h = holdRead(h, 'mixed', T + 20e3, 30); assert.deepEqual([h.shown, h.pending, h.since], ['headwind', 'mixed', T + 1000], 'still waiting, counted from the first second');
+  const back = holdRead(h, 'headwind', T + 25e3, 30); assert.deepEqual([back.shown, back.pending], ['headwind', null], 'it went back: nothing was shown');
+  assert.equal(holdRead(back, 'mixed', T + 26e3, 30).since, T + 26e3, 'and a new change starts counting again');
+  assert.equal(holdRead(h, 'mixed', T + 30e3, 30).shown, 'headwind'); h = holdRead(h, 'mixed', T + 31e3, 30); assert.deepEqual([h.shown, h.pending], ['mixed', null], 'held 30 seconds: shown');
+  // A different new read restarts the count; "no read" is never held back, in or out; 0 seconds = at once; an old record is not used.
+  let p = holdRead(h, 'headwind', T + 40e3, 30); p = holdRead(p, 'tailwind', T + 50e3, 30); assert.deepEqual([p.shown, p.pending, p.since], ['mixed', 'tailwind', T + 50e3]);
+  assert.equal(holdRead(p, 'unknown', T + 51e3, 30).shown, 'unknown'); assert.equal(holdRead({ shown: 'unknown', pending: null, since: null, at: T }, 'headwind', T + 1000, 30).shown, 'headwind');
+  assert.equal(holdRead(h, 'headwind', T + 40e3, 0).shown, 'headwind'); assert.equal(holdRead(h, 'headwind', T + 31e3 + 61e3, 30).shown, 'headwind');
+  // On the board: the badge keeps the read shown, tagged, and the words say what the rows point to now.
+  const now = T + 30e3, head = macroBoard(market(now)), held = head.hold; assert.equal(head.read.changing, false); assert.equal(head.holdSeconds, 30);
+  const flat = market(now + 1000); flat.minute.UUP = bars(OPEN, 60, 29.4291); const b = macroBoard({ ...flat, held });
+  assert.deepEqual([b.read.state, b.read.raw, b.read.changing], ['headwind', 'mixed', true]);
+  assert.deepEqual(b.words.slice(0, 2), ['Headwind, may be changing: it switches to Mixed if that holds for 30 seconds.', 'Right now: the 10-year yield is up today and rising over the last 15 minutes; the dollar is up today and flat.']);
+  assert.equal(row(b, 'dollar').now, 0, 'the rows are never held back');
+  const later = market(now + 32e3); later.minute.UUP = flat.minute.UUP; const c = macroBoard({ ...later, held: { ...b.hold, at: now + 31e3 } });
+  assert.deepEqual([c.read.state, c.read.changing, c.words[0]], ['mixed', false, 'Mixed: the 10-year yield is up today and rising over the last 15 minutes; the dollar is up today and flat.']);
+  assert.equal(macroBoard({ ...flat, held, holdSeconds: 0 }).read.state, 'mixed');
+});
+
+test('the reader remembers the read shown from one second to the next', async () => {
+  let now = OPEN + 60 * MIN, last = 101; const key = s => MACRO_ROOTS.includes(s.slice(1)) ? s + (s === '/BTC' ? 'X26' : 'Z26') : s;
+  const api = { quotes: async list => Object.fromEntries(list.map(s => [key(s), { quote: { lastPrice: s === 'UUP' ? last : 101, closePrice: 100, openPrice: 100, tradeTime: now - 500, quoteTime: now - 500 } }])),
+    priceHistory: async () => ({ candles: bars(OPEN, 60, 100) }), history: async () => ({ candles: [dailyBar(10, 90), dailyBar(11, 100)] }) };
+  const r = new BreadthReader({ api: () => api, connected: () => true, settings: () => ({ sectors: [{ symbol: 'XLK' }], themes: [{ symbol: 'XLK' }], megacaps: [{ symbol: 'XLK' }] }), now: () => now, window: () => [OPEN, OPEN + 390 * MIN], log: () => {} });
+  const step = async ms => { now += ms; await r.tick(); await new Promise(y => setImmediate(y)); };
+  for (let i = 0; i < 12; i++) await step(3000); // the history fills in
+  assert.equal(r.last.macro.read.state, 'headwind');
+  last = 100.001; await step(1000); assert.deepEqual([r.last.macro.read.state, r.last.macro.read.raw, r.last.macro.read.changing], ['headwind', 'mixed', true], 'the dollar went flat: not shown yet');
+  for (let i = 0; i < 29; i++) await step(1000); assert.equal(r.last.macro.read.state, 'headwind');
+  await step(2000); assert.deepEqual([r.last.macro.read.state, r.last.macro.read.changing], ['mixed', false], 'after 30 seconds it is');
+  r.stop();
 });

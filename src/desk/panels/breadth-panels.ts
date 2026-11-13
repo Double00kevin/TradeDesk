@@ -256,6 +256,7 @@ export const MACRO_FIELDS: Field[] = [
   { key: 'macroMinutes', label: 'Rising or falling now: move over the last (minutes)', type: 'number', min: 1, max: 30, step: 1 },
   { key: 'macroMovePct', label: 'A move smaller than this % over those minutes is flat', type: 'number', min: 0, max: 1, step: 0.01 },
   { key: 'macroMoveYield', label: '…and for a yield, smaller than this many hundredths of a percent', type: 'number', min: 0, max: 10, step: 0.1 },
+  { key: 'macroHoldSeconds', label: 'A new read must hold this many seconds before it is shown (0 = at once)', type: 'number', min: 0, max: 300, step: 1 },
   { key: 'creditHygPct', label: 'Credit not confirming: junk bonds (HYG) down this % or more', type: 'number', min: 0.01, max: 5, step: 0.01 },
   { key: 'creditQqqPct', label: '…while QQQ is up this % or more', type: 'number', min: 0.01, max: 5, step: 0.01 },
 ];
@@ -265,7 +266,7 @@ async function openMacroSettings(ctx: DeskContext, s: BreadthSnapshot | null, do
   const body = h('div', { doc }, f.el, h('p', { class: 'form-hint', doc }, 'Headwind: the 10-year yield and the dollar are both up today and both rising over these minutes. Tailwind: both down and falling. A move too small to count is flat, and flat gives Mixed (0 = any move counts). Oil, gold and bitcoin are context only. The credit check runs in regular stock hours only.'));
   const choice = await dialog('Macro panel settings', body, [{ id: 'save', label: 'Save', kind: 'primary' }, { id: 'reset', label: 'Reset to defaults', kind: 'outline' }, { id: 'close', label: 'Cancel' }], doc);
   if (choice === 'close') return;
-  try { await ctx.conn.request('breadth-settings', { settings: choice === 'reset' ? { macroMinutes: 15, macroMovePct: 0.02, macroMoveYield: 0.5, creditHygPct: 0.1, creditQqqPct: 0.1 } : f.get() }); toast(choice === 'reset' ? 'Back to the default settings.' : 'Settings saved.', 'info', doc); }
+  try { await ctx.conn.request('breadth-settings', { settings: choice === 'reset' ? { macroMinutes: 15, macroMovePct: 0.02, macroMoveYield: 0.5, macroHoldSeconds: 30, creditHygPct: 0.1, creditQqqPct: 0.1 } : f.get() }); toast(choice === 'reset' ? 'Back to the default settings.' : 'Settings saved.', 'info', doc); }
   catch (e) { toast('Settings not saved: ' + (e as Error).message, 'error', doc); }
 }
 const MACRO_DIGITS: Record<string, number> = { oil: 2, gold: 1, bitcoin: 0 };
@@ -297,7 +298,7 @@ export function createMacroPanel(ctx: DeskContext, state: any, doc: Document, ti
         h('td', { doc: d }, arrow(r.day, ['up today', 'down today', 'flat today']), r.now == null ? null : ' · ', r.now == null ? null : arrow(r.now, ['rising', 'falling', 'flat']))));
     }
     const [word, colour] = READ_BADGE[m.read.state] || READ_BADGE.unknown;
-    return [h('div', { class: 'breadth-read', doc: d }, h('span', { class: 'dim', doc: d }, 'Rates and dollar'), h('span', { class: 'breadth-badge ' + colour, doc: d }, word)),
+    return [h('div', { class: 'breadth-read', doc: d }, h('span', { class: 'dim', doc: d }, 'Rates and dollar'), h('span', { class: 'breadth-badge ' + colour, doc: d }, word), m.read.changing ? h('span', { class: 'breadth-tag', doc: d, title: 'The rows already point to a different read. It is shown once it has held for ' + m.holdSeconds + ' seconds.' }, 'may be changing') : null),
       ...m.words.map((w: string) => h('div', { class: 'breadth-note', doc: d }, w)),
       h('div', { class: 'breadth-session', doc: d }, 'Yields: change in hundredths of a percent (+11 = the yield rose 0.11). Everything else in %. Futures from the prior settlement.'), table,
       ...m.notes.map((n: string) => h('div', { class: 'dim breadth-detail', doc: d }, n))];

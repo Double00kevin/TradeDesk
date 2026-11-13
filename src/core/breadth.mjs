@@ -26,10 +26,11 @@ export const BREADTH_DEFAULTS = Object.freeze({
   creditQqqPct: 0.1,       // ...while QQQ is up this many % or more
   macroMovePct: 0.02,      // Macro: a move over those minutes smaller than this many % is flat, not rising or falling (0 = any move counts)
   macroMoveYield: 0.5,     // ...and for a yield, smaller than this many hundredths of a percent
+  macroHoldSeconds: 30,    // Macro: the read changes only after the new one has held this many seconds (0 = at once)
 });
 /** The settings that are not whole numbers: kept to two decimals. */
 const DECIMAL_LIMITS = { creditHygPct: [0.01, 5], creditQqqPct: [0.01, 5], macroMovePct: [0, 1], macroMoveYield: [0, 10] };
-const LIMITS = { futuresMinutes: [1, 30], rotationMinutes: [1, 30], macroMinutes: [1, 30], smaDays: [2, 30], openingRangeMinutes: [1, 120], anchorsGreen: [1, 7], anchorsRed: [0, 6], nqWeight: [1, 5], nqGreen: [1, 17], nqRed: [0, 16], lookbackMinutes: [1, 30], staleSeconds: [5, 600] };
+const LIMITS = { macroHoldSeconds: [0, 300], futuresMinutes: [1, 30], rotationMinutes: [1, 30], macroMinutes: [1, 30], smaDays: [2, 30], openingRangeMinutes: [1, 120], anchorsGreen: [1, 7], anchorsRed: [0, 6], nqWeight: [1, 5], nqGreen: [1, 17], nqRed: [0, 16], lookbackMinutes: [1, 30], staleSeconds: [5, 600] };
 /** Settings as whole numbers inside their limits; anything missing, unknown or out of range falls back to the default. */
 export function normaliseBreadthSettings(input) {
   const out = { ...BREADTH_DEFAULTS };
