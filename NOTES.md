@@ -7,10 +7,10 @@ Rewrite this page in place. Keep it under 700 words. Claude trims it at the end 
 - **Process reset (Kevin, 2026-11-09).** All the code was kept; no project restart.
 - **The desk runs live.** Rithmic (ES/NQ) and Schwab both connect. Not yet proven for daily use: a full session without trouble, live-data correctness, recovery after a restart, and the Schwab book merge.
 - **Kevin's chores** (Claude reminds him, never does them): Schwab login every 7 days (`TradeDesk.cmd schwab-login`); R|Trader Pro running and logged in with Allow Plug-ins. Auto-start is off; Kevin starts the desk himself.
-- **Built:** charts, 14 drawing tools, studies, footprint, DOM, heatmap, MBO, tape, TPO, GEX levels, watchlist, correlation, replay and recording, alerts, backtest, journal, and nine watch panels (Regime, Anchors, Internals, Fear, Futures, Sectors, Themes, Macro, Mega-caps). Docs: [docs/](docs/).
-- **Cleaned out 2026-11-10:** old scanner panel, acceptance robot, Python engine. Kept for a future scanner: `schwab-movers` and `schwab-screener` in `server/desk/service.mjs`. The read-only `?acceptance=1` page hook stays.
+- **Built:** charts, 14 drawing tools, studies, footprint, DOM, heatmap, MBO, tape, TPO, GEX levels, watchlist, correlation, replay and recording, alerts, backtest, journal, nine watch panels (Regime, Anchors, Internals, Fear, Futures, Sectors, Themes, Macro, Mega-caps), and Filings and Halts panels.
+- **Cleaned out 2026-11-10:** old scanner panel, acceptance robot, Python engine. Kept for a future scanner: `schwab-movers` and `schwab-screener` in `server/desk/service.mjs`.
 - **Code map.** The desk is `desk.html`, `src/desk/`, `src/core/`, `server/desk/`, `scripts/desk/` and the Rithmic connector in `scripts/rithmic_bridge/`. The files directly in `src/` (including `src/main.ts`, `src/workspace.ts`, `src/desk.ts`) and the pages `index.html`, `workspace*.html`, `proof*.html` are the **older pre-desk app**: never put desk features there. `server/hub.mjs` hosts both.
-- **Left in place on purpose (Kevin):** the pre-desk app (26 test files and the shared server depend on it), the early Rithmic test folders, the benchmark scripts. No code anywhere places orders.
+- **Left in place on purpose (Kevin):** the pre-desk app (26 test files and the shared server depend on it), the early Rithmic test folders, the benchmark scripts.
 - **Old wording in feature docs is history, not rules** ("acceptance", checklist rows like F08.06). The only rules are in [CLAUDE.md](CLAUDE.md).
 - **Rule checks (2026-11-10).** `scripts/ci/check-rules.mjs` runs in the full check, for docs-only changes, and by itself before every commit and push: no order code, server local only, secrets out of git, word caps, no new pages. Lists: `scripts/ci/rules.json`; changing one needs Kevin’s OK. A new feature doc or top-level file must be added there.
 
@@ -36,7 +36,7 @@ Rewrite this page in place. Keep it under 700 words. Claude trims it at the end 
 ## Next (each starts with a planning talk)
 
 1. **Watch panels.** In real-session trial. Unseen: Macro and Mega-caps on a weekend. Open: the exchange calendar ends 2028-01-02 (crypto futures 2027-01-03; 2027 times not yet re-read against CME's page); Nasdaq VOLD shows "bad data" (Schwab's up volume is junk; estimate undecided).
-2. **News, filings, halts and calendars.** Free sources only. Order (Kevin left it to Claude): filings and halts, headlines, calendars. Stock Trader Network and Stock Titan have free feeds; the DayTradingStrategies scanner and X stay in the browser. No site allows panel display.
+2. **News, filings, halts and calendars.** Free sources. Filings and Halts panels built 2026-11-13; their first live week is the test (delays and Schwab's halt flag are logged). Next: headlines (Stock Trader Network and Stock Titan feeds first), then calendars. The DayTradingStrategies scanner and X stay in the browser; no site allows panel display.
 3. **AI wingman.** Read-only.
 - Later: a card for the stock on the chart (float, volume against average, distance from the high); premarket high/low chart lines; Kevin's small desk tweaks; keep Rithmic's own error text in the desk log.
 

@@ -315,6 +315,17 @@ td.row-actions .icon-button { padding: 0 3px; }
 .breadth-body { flex: 1; overflow: auto; padding: 6px 8px; display: flex; flex-direction: column; gap: 4px; }
 .breadth-foot { padding: 3px 8px; font-size: 11px; color: var(--textDim); border-top: 1px solid var(--panelBorder); background: var(--headerBg); }
 .breadth-foot.warn { color: var(--warn); font-weight: 600; }
+/* Filings and Halts panels */
+.cat-table tr.clickable:hover td { background: var(--headerBg); cursor: pointer; }
+.cat-table tr.cat-mine td { font-weight: 600; }
+.cat-table tr.cat-done td { opacity: 0.6; }
+.cat-sym { cursor: pointer; }
+.cat-sym:hover { text-decoration: underline; }
+.cat-name { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+.cat-kind { font-size: 11px; padding: 0 5px; border-radius: 3px; border: 1px solid var(--panelBorder); }
+.cat-kind.red { color: var(--danger); border-color: var(--danger); }
+.cat-kind.yellow { color: var(--warn); border-color: var(--warn); }
+.cat-kind.green { color: var(--accent); border-color: var(--accent); }
 .breadth-old .breadth-body { opacity: 0.55; }
 .breadth-wait { padding: 12px 4px; }
 .breadth-table { border-collapse: collapse; width: 100%; }

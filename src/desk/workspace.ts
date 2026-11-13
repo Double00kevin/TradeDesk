@@ -28,6 +28,7 @@ import { createSessionsPanel } from './panels/sessions-panel';
 import { createPrepPanel } from './panels/prep-panel';
 import { createReviewPanel } from './panels/review-panel';
 import { createRegimePanel, createAnchorsPanel, createInternalsPanel, createFearPanel, createFuturesPanel, createSectorsPanel, createThemesPanel, createMacroPanel, createMegacapsPanel } from './panels/breadth-panels';
+import { createFilingsPanel, createHaltsPanel } from './panels/catalyst-panels';
 import { PanelHost, accessibleSource, STALL_MS } from './panel-host';
 import { setHidden } from './frame';
 import { studyModulesReport } from './tool-studies';
@@ -66,6 +67,8 @@ export const PANEL_KINDS: Record<string, { label: string; tab?: string; create: 
   themes: { label: 'Watch: Themes (theme funds, ranked against QQQ)', tab: 'Themes', create: createThemesPanel },
   macro: { label: 'Watch: Macro (yields, dollar, oil, gold, bitcoin, junk bonds)', tab: 'Macro', create: createMacroPanel },
   megacaps: { label: 'Watch: Mega-caps (the biggest stocks against QQQ: broad or narrow)', tab: 'Mega-caps', create: createMegacapsPanel },
+  filings: { label: 'Watch: Filings (SEC filings for your stocks; offerings across the market)', tab: 'Filings', create: createFilingsPanel },
+  halts: { label: 'Watch: Halts (every halted US stock, reason and reopening time)', tab: 'Halts', create: createHaltsPanel },
 };
 /** Automatic rebuilds of a panel found not drawing: at most this many per panel in REBUILD_WINDOW_MS (then reported only). */
 export const MAX_AUTO_REBUILDS = 3, REBUILD_WINDOW_MS = 10 * 60e3, HEALTH_EVERY_MS = 5000, RECHECK_MS = 500;

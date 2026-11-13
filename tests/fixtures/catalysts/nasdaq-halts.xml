@@ -1,0 +1,894 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:ndaq="http://www.nasdaqtrader.com/">
+  <channel>
+    <title>NASDAQTrader.com</title>
+    <link>http://www.nasdaqtrader.com</link>
+    <description>NASDAQ Trade Halts</description>
+    <copyright>Copyright 2026. All rights reserved.</copyright>
+    <pubDate>Fri, 13 Nov 2026 19:17:55 GMT</pubDate>
+    <ttl>1</ttl>
+    <ndaq:numItems>63</ndaq:numItems>
+    <item>
+      <title>MACI</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>13:39:15.643</ndaq:HaltTime>
+      <ndaq:IssueSymbol>MACI</ndaq:IssueSymbol>
+      <ndaq:IssueName>Melar Acquisition Cp I Ord A</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>LUDP</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>13:39:15</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>13:49:15</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>BKHAU</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>13:35:01.843</ndaq:HaltTime>
+      <ndaq:IssueSymbol>BKHAU</ndaq:IssueSymbol>
+      <ndaq:IssueName>Black Hawk Acquisition Corpora</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>LUDP</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>13:35:01</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>13:40:01</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>BKHA</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>13:29:30.036</ndaq:HaltTime>
+      <ndaq:IssueSymbol>BKHA</ndaq:IssueSymbol>
+      <ndaq:IssueName>Black Hawk Acquisition Cl A OS</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>LUDP</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>13:29:30</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>13:34:30</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>BKHAU</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>13:03:07.100</ndaq:HaltTime>
+      <ndaq:IssueSymbol>BKHAU</ndaq:IssueSymbol>
+      <ndaq:IssueName>Black Hawk Acquisition Corpora</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>LUDP</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>13:03:07</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>13:08:07</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>TREO</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>12:29:47.103</ndaq:HaltTime>
+      <ndaq:IssueSymbol>TREO</ndaq:IssueSymbol>
+      <ndaq:IssueName>Tactical Resources Corp. Cm</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>LUDP</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>12:29:47</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>12:34:47</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>MWHS</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>12:18:53.656</ndaq:HaltTime>
+      <ndaq:IssueSymbol>MWHS</ndaq:IssueSymbol>
+      <ndaq:IssueName>Skylar Electricity Futures ETF</ndaq:IssueName>
+      <ndaq:Market>NYSE Arca</ndaq:Market>
+      <ndaq:ReasonCode>M</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>12:23:53</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>12:23:53</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>BKHAU</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>12:07:16.433</ndaq:HaltTime>
+      <ndaq:IssueSymbol>BKHAU</ndaq:IssueSymbol>
+      <ndaq:IssueName>Black Hawk Acquisition Corpora</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>LUDP</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>12:07:16</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>12:12:16</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>POAS</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>11:12:12.240</ndaq:HaltTime>
+      <ndaq:IssueSymbol>POAS</ndaq:IssueSymbol>
+      <ndaq:IssueName>Phaos Technology Holdings (Cayman) Limited Class A Ordinary Shares</ndaq:IssueName>
+      <ndaq:Market>AMEX</ndaq:Market>
+      <ndaq:ReasonCode>M</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>11:17:12</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>11:17:12</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>BACC</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>11:12:08.143</ndaq:HaltTime>
+      <ndaq:IssueSymbol>BACC</ndaq:IssueSymbol>
+      <ndaq:IssueName>Blue Acquisition Corp. Cl A OS</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>LUDP</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>11:12:08</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>11:17:08</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>POAS</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>10:56:57.166</ndaq:HaltTime>
+      <ndaq:IssueSymbol>POAS</ndaq:IssueSymbol>
+      <ndaq:IssueName>Phaos Technology Holdings (Cayman) Limited Class A Ordinary Shares</ndaq:IssueName>
+      <ndaq:Market>AMEX</ndaq:Market>
+      <ndaq:ReasonCode>M</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>11:11:57</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>11:11:57</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>OMH</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>10:52:28.743</ndaq:HaltTime>
+      <ndaq:IssueSymbol>OMH</ndaq:IssueSymbol>
+      <ndaq:IssueName>Ohmyhome Ltd Ords A</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>LUDP</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>10:52:28</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>11:02:28</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>POAS</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>10:51:42.136</ndaq:HaltTime>
+      <ndaq:IssueSymbol>POAS</ndaq:IssueSymbol>
+      <ndaq:IssueName>Phaos Technology Holdings (Cayman) Limited Class A Ordinary Shares</ndaq:IssueName>
+      <ndaq:Market>AMEX</ndaq:Market>
+      <ndaq:ReasonCode>M</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>10:56:42</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>10:56:42</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>GIBO</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>10:46:13.823</ndaq:HaltTime>
+      <ndaq:IssueSymbol>GIBO</ndaq:IssueSymbol>
+      <ndaq:IssueName>GIBO Holdings Limited Cl A OS</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>LUDP</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>10:46:13</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>10:51:13</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>ONFO</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>10:44:38.760</ndaq:HaltTime>
+      <ndaq:IssueSymbol>ONFO</ndaq:IssueSymbol>
+      <ndaq:IssueName>Onfolio Holdings Inc. Cm St</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>LUDP</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>10:44:38</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>10:49:38</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>POAS</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>10:31:04.753</ndaq:HaltTime>
+      <ndaq:IssueSymbol>POAS</ndaq:IssueSymbol>
+      <ndaq:IssueName>Phaos Technology Holdings (Cayman) Limited Class A Ordinary Shares</ndaq:IssueName>
+      <ndaq:Market>AMEX</ndaq:Market>
+      <ndaq:ReasonCode>M</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>10:41:04</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>10:41:04</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>BRBI</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>10:21:56.920</ndaq:HaltTime>
+      <ndaq:IssueSymbol>BRBI</ndaq:IssueSymbol>
+      <ndaq:IssueName>BRBI BR Partners SA ADS</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>LUDP</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>10:21:56</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>10:26:56</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>XX</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>10:21:27.643</ndaq:HaltTime>
+      <ndaq:IssueSymbol>XX</ndaq:IssueSymbol>
+      <ndaq:IssueName>Roundhill S&amp;P 500 Target 10,000 2030 ETF</ndaq:IssueName>
+      <ndaq:Market>Non NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>M</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>10:26:27</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>10:26:27</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>POAS</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>10:20:38.866</ndaq:HaltTime>
+      <ndaq:IssueSymbol>POAS</ndaq:IssueSymbol>
+      <ndaq:IssueName>Phaos Technology Holdings (Cayman) Limited Class A Ordinary Shares</ndaq:IssueName>
+      <ndaq:Market>AMEX</ndaq:Market>
+      <ndaq:ReasonCode>M</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>10:30:38</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>10:30:38</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>BKHAU</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>10:15:31.590</ndaq:HaltTime>
+      <ndaq:IssueSymbol>BKHAU</ndaq:IssueSymbol>
+      <ndaq:IssueName>Black Hawk Acquisition Corpora</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>LUDP</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>10:15:31</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>10:20:31</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>BRBI</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>10:15:30.286</ndaq:HaltTime>
+      <ndaq:IssueSymbol>BRBI</ndaq:IssueSymbol>
+      <ndaq:IssueName>BRBI BR Partners SA ADS</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>LUDP</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>10:15:30</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>10:20:30</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>POAS</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>10:15:18.603</ndaq:HaltTime>
+      <ndaq:IssueSymbol>POAS</ndaq:IssueSymbol>
+      <ndaq:IssueName>Phaos Technology Holdings (Cayman) Limited Class A Ordinary Shares</ndaq:IssueName>
+      <ndaq:Market>AMEX</ndaq:Market>
+      <ndaq:ReasonCode>M</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>10:20:18</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>10:20:18</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>RIBBU</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>10:13:51.523</ndaq:HaltTime>
+      <ndaq:IssueSymbol>RIBBU</ndaq:IssueSymbol>
+      <ndaq:IssueName>Ribbon Acq Corp Ut</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>LUDP</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>10:13:51</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>10:23:51</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>ONFO</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>10:11:36.836</ndaq:HaltTime>
+      <ndaq:IssueSymbol>ONFO</ndaq:IssueSymbol>
+      <ndaq:IssueName>Onfolio Holdings Inc. Cm St</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>LUDP</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>10:11:36</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>10:16:36</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>AKAN</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>10:03:41.563</ndaq:HaltTime>
+      <ndaq:IssueSymbol>AKAN</ndaq:IssueSymbol>
+      <ndaq:IssueName>Akanda Corp. Cm Sh</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>LUDP</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>10:03:41</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>10:08:41</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>AKAN</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>09:57:27.386</ndaq:HaltTime>
+      <ndaq:IssueSymbol>AKAN</ndaq:IssueSymbol>
+      <ndaq:IssueName>Akanda Corp. Cm Sh</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>LUDP</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>09:57:27</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>10:02:27</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>BKHA</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>09:56:53.940</ndaq:HaltTime>
+      <ndaq:IssueSymbol>BKHA</ndaq:IssueSymbol>
+      <ndaq:IssueName>Black Hawk Acquisition Cl A OS</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>LUDP</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>09:56:53</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>10:01:53</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>ONFO</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>09:56:42.360</ndaq:HaltTime>
+      <ndaq:IssueSymbol>ONFO</ndaq:IssueSymbol>
+      <ndaq:IssueName>Onfolio Holdings Inc. Cm St</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>LUDP</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>09:56:42</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>10:01:42</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>POAS</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>09:55:09.916</ndaq:HaltTime>
+      <ndaq:IssueSymbol>POAS</ndaq:IssueSymbol>
+      <ndaq:IssueName>Phaos Technology Holdings (Cayman) Limited Class A Ordinary Shares</ndaq:IssueName>
+      <ndaq:Market>AMEX</ndaq:Market>
+      <ndaq:ReasonCode>M</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>10:15:03</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>10:15:03</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>COSM</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>09:54:32.996</ndaq:HaltTime>
+      <ndaq:IssueSymbol>COSM</ndaq:IssueSymbol>
+      <ndaq:IssueName>Cosmos Health Inc. Cs</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>LUDP</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>09:54:32</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>09:59:32</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>RETO</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>09:53:03.526</ndaq:HaltTime>
+      <ndaq:IssueSymbol>RETO</ndaq:IssueSymbol>
+      <ndaq:IssueName>ReTo Eco-Solutions Cl A Shs</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>LUDP</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>09:53:03</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>10:03:03</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>AKAN</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>09:49:55.173</ndaq:HaltTime>
+      <ndaq:IssueSymbol>AKAN</ndaq:IssueSymbol>
+      <ndaq:IssueName>Akanda Corp. Cm Sh</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>LUDP</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>09:49:55</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>09:54:55</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>FCUV</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>09:47:20.813</ndaq:HaltTime>
+      <ndaq:IssueSymbol>FCUV</ndaq:IssueSymbol>
+      <ndaq:IssueName>Focus Universal Inc. Cm</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>LUDP</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>09:47:20</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>09:57:20</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>ONFO</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>09:46:45.636</ndaq:HaltTime>
+      <ndaq:IssueSymbol>ONFO</ndaq:IssueSymbol>
+      <ndaq:IssueName>Onfolio Holdings Inc. Cm St</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>LUDP</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>09:46:45</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>09:51:45</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>BUDA</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>09:45:52.296</ndaq:HaltTime>
+      <ndaq:IssueSymbol>BUDA</ndaq:IssueSymbol>
+      <ndaq:IssueName>Buda Juice, Inc. Common Stock</ndaq:IssueName>
+      <ndaq:Market>AMEX</ndaq:Market>
+      <ndaq:ReasonCode>M</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>09:50:52</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>09:50:52</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>AKAN</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>09:44:35.296</ndaq:HaltTime>
+      <ndaq:IssueSymbol>AKAN</ndaq:IssueSymbol>
+      <ndaq:IssueName>Akanda Corp. Cm Sh</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>LUDP</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>09:44:35</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>09:49:35</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>ONFO</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>09:41:30.620</ndaq:HaltTime>
+      <ndaq:IssueSymbol>ONFO</ndaq:IssueSymbol>
+      <ndaq:IssueName>Onfolio Holdings Inc. Cm St</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>LUDP</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>09:41:30</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>09:46:30</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>BKHA</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>09:36:54.560</ndaq:HaltTime>
+      <ndaq:IssueSymbol>BKHA</ndaq:IssueSymbol>
+      <ndaq:IssueName>Black Hawk Acquisition Cl A OS</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>LUDP</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>09:36:54</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>09:41:54</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>POAS</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>09:36:26.186</ndaq:HaltTime>
+      <ndaq:IssueSymbol>POAS</ndaq:IssueSymbol>
+      <ndaq:IssueName>Phaos Technology Holdings (Cayman) Limited Class A Ordinary Shares</ndaq:IssueName>
+      <ndaq:Market>AMEX</ndaq:Market>
+      <ndaq:ReasonCode>M</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>09:54:10</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>09:54:10</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>COSM</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>09:34:13.893</ndaq:HaltTime>
+      <ndaq:IssueSymbol>COSM</ndaq:IssueSymbol>
+      <ndaq:IssueName>Cosmos Health Inc. Cs</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>LUDP</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>09:34:13</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>09:54:14</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>FGI</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>09:32:35.070</ndaq:HaltTime>
+      <ndaq:IssueSymbol>FGI</ndaq:IssueSymbol>
+      <ndaq:IssueName>FGI Industries Ltd. Os</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>LUDP</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>09:32:35</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>09:42:35</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>ONFO</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>09:31:09.153</ndaq:HaltTime>
+      <ndaq:IssueSymbol>ONFO</ndaq:IssueSymbol>
+      <ndaq:IssueName>Onfolio Holdings Inc. Cm St</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>LUDP</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>09:31:09</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>09:41:09</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>FHIL</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>09:30:32.706</ndaq:HaltTime>
+      <ndaq:IssueSymbol>FHIL</ndaq:IssueSymbol>
+      <ndaq:IssueName>Federated Hermes International Leaders ETF</ndaq:IssueName>
+      <ndaq:Market>Non NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>M</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>09:35:32</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>09:35:32</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>CURX</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>09:30:26.073</ndaq:HaltTime>
+      <ndaq:IssueSymbol>CURX</ndaq:IssueSymbol>
+      <ndaq:IssueName>Curanex Pharmaceuticals Inc CS</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>LUDP</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>09:30:26</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>09:35:26</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>GRDX</title>
+      <pubDate>Fri, 13 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/13/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>08:55:00.000</ndaq:HaltTime>
+      <ndaq:IssueSymbol>GRDX</ndaq:IssueSymbol>
+      <ndaq:IssueName>GridAI Technologies Cmn Stk</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>T3</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>09:45:00</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>09:50:00</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>HUBCZ</title>
+      <pubDate>Thu, 12 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/12/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>19:50:00.000</ndaq:HaltTime>
+      <ndaq:IssueSymbol>HUBCZ</ndaq:IssueSymbol>
+      <ndaq:IssueName>Hub Cyber Security Wt</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>T3</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>09:00:00</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>09:05:00</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>PMCB</title>
+      <pubDate>Thu, 12 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/12/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>19:50:00.000</ndaq:HaltTime>
+      <ndaq:IssueSymbol>PMCB</ndaq:IssueSymbol>
+      <ndaq:IssueName>PharmaCyte  Biotech, Inc. Cm</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>T3</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>08:55:00</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>09:00:00</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>HUBCW</title>
+      <pubDate>Thu, 12 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/12/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>19:50:00.000</ndaq:HaltTime>
+      <ndaq:IssueSymbol>HUBCW</ndaq:IssueSymbol>
+      <ndaq:IssueName>Hub Cyber Security Ltd. Wt</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>T3</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>09:00:00</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>09:05:00</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>COSM</title>
+      <pubDate>Thu, 12 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/12/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>19:50:00.000</ndaq:HaltTime>
+      <ndaq:IssueSymbol>COSM</ndaq:IssueSymbol>
+      <ndaq:IssueName>Cosmos Health Inc. Cs</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>T3</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>08:55:00</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>09:00:00</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>HUBC</title>
+      <pubDate>Thu, 12 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/12/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>19:50:00.000</ndaq:HaltTime>
+      <ndaq:IssueSymbol>HUBC</ndaq:IssueSymbol>
+      <ndaq:IssueName>Hub Cyber Security Ltd. Ord</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>T3</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate>11/13/2026</ndaq:ResumptionDate>
+      <ndaq:ResumptionQuoteTime>08:55:00</ndaq:ResumptionQuoteTime>
+      <ndaq:ResumptionTradeTime>09:00:00</ndaq:ResumptionTradeTime>
+    </item>
+    <item>
+      <title>LVWR.W</title>
+      <pubDate>Wed, 11 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/11/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>16:04:30.614</ndaq:HaltTime>
+      <ndaq:IssueSymbol>LVWR.W</ndaq:IssueSymbol>
+      <ndaq:IssueName>LiveWire Group, Inc. Warrants, each exercisable for one share of Common Stock at an exercise price o</ndaq:IssueName>
+      <ndaq:Market>NYSE</ndaq:Market>
+      <ndaq:ReasonCode>H11</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate />
+      <ndaq:ResumptionQuoteTime />
+      <ndaq:ResumptionTradeTime />
+    </item>
+    <item>
+      <title>ITP</title>
+      <pubDate>Tue, 10 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/10/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>11:52:36.275</ndaq:HaltTime>
+      <ndaq:IssueSymbol>ITP</ndaq:IssueSymbol>
+      <ndaq:IssueName>IT Tech Packaging, Inc. Common Stock</ndaq:IssueName>
+      <ndaq:Market>AMEX</ndaq:Market>
+      <ndaq:ReasonCode>H11</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate />
+      <ndaq:ResumptionQuoteTime />
+      <ndaq:ResumptionTradeTime />
+    </item>
+    <item>
+      <title>TOPP</title>
+      <pubDate>Tue, 10 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/10/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>11:38:25.709</ndaq:HaltTime>
+      <ndaq:IssueSymbol>TOPP</ndaq:IssueSymbol>
+      <ndaq:IssueName>Toppoint Holdings Inc. Common Stock</ndaq:IssueName>
+      <ndaq:Market>AMEX</ndaq:Market>
+      <ndaq:ReasonCode>H11</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate />
+      <ndaq:ResumptionQuoteTime />
+      <ndaq:ResumptionTradeTime />
+    </item>
+    <item>
+      <title>GNS</title>
+      <pubDate>Tue, 10 Nov 2026 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>11/10/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>09:28:04.138</ndaq:HaltTime>
+      <ndaq:IssueSymbol>GNS</ndaq:IssueSymbol>
+      <ndaq:IssueName>Genius Group Limited Ordinary Shares</ndaq:IssueName>
+      <ndaq:Market>AMEX</ndaq:Market>
+      <ndaq:ReasonCode>H11</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate />
+      <ndaq:ResumptionQuoteTime />
+      <ndaq:ResumptionTradeTime />
+    </item>
+    <item>
+      <title>TJGC</title>
+      <pubDate>Wed, 14 Oct 2026 04:00:00 GMT</pubDate>
+      <ndaq:HaltDate>10/14/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>19:50:00.000</ndaq:HaltTime>
+      <ndaq:IssueSymbol>TJGC</ndaq:IssueSymbol>
+      <ndaq:IssueName>TJGC Grp Ltd Ord A</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>T12</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate />
+      <ndaq:ResumptionQuoteTime />
+      <ndaq:ResumptionTradeTime />
+    </item>
+    <item>
+      <title>HCHL</title>
+      <pubDate>Thu, 11 Jun 2026 04:00:00 GMT</pubDate>
+      <ndaq:HaltDate>06/11/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>19:50:00.000</ndaq:HaltTime>
+      <ndaq:IssueSymbol>HCHL</ndaq:IssueSymbol>
+      <ndaq:IssueName>Happy City Holdings Limited</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>T12</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate />
+      <ndaq:ResumptionQuoteTime />
+      <ndaq:ResumptionTradeTime />
+    </item>
+    <item>
+      <title>MAGH</title>
+      <pubDate>Thu, 04 Dec 2025 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>12/04/2025</ndaq:HaltDate>
+      <ndaq:HaltTime>19:50:00</ndaq:HaltTime>
+      <ndaq:IssueSymbol>MAGH</ndaq:IssueSymbol>
+      <ndaq:IssueName>Magnitude International Ltd OS</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>T12</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate />
+      <ndaq:ResumptionQuoteTime />
+      <ndaq:ResumptionTradeTime />
+    </item>
+    <item>
+      <title>LAWR</title>
+      <pubDate>Wed, 22 Oct 2025 04:00:00 GMT</pubDate>
+      <ndaq:HaltDate>10/22/2025</ndaq:HaltDate>
+      <ndaq:HaltTime>19:50:00</ndaq:HaltTime>
+      <ndaq:IssueSymbol>LAWR</ndaq:IssueSymbol>
+      <ndaq:IssueName>Robot Consulting ADS</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>T12</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate />
+      <ndaq:ResumptionQuoteTime />
+      <ndaq:ResumptionTradeTime />
+    </item>
+    <item>
+      <title>PC</title>
+      <pubDate>Thu, 16 Oct 2025 04:00:00 GMT</pubDate>
+      <ndaq:HaltDate>10/16/2025</ndaq:HaltDate>
+      <ndaq:HaltTime>19:50:00</ndaq:HaltTime>
+      <ndaq:IssueSymbol>PC</ndaq:IssueSymbol>
+      <ndaq:IssueName>Premium Catering Hold Ltd OS</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>T12</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate />
+      <ndaq:ResumptionQuoteTime />
+      <ndaq:ResumptionTradeTime />
+    </item>
+    <item>
+      <title>EFTY</title>
+      <pubDate>Fri, 03 Oct 2025 04:00:00 GMT</pubDate>
+      <ndaq:HaltDate>10/03/2025</ndaq:HaltDate>
+      <ndaq:HaltTime>19:50:00</ndaq:HaltTime>
+      <ndaq:IssueSymbol>EFTY</ndaq:IssueSymbol>
+      <ndaq:IssueName>Etoiles Capital Group Cl A OS</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>T12</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate />
+      <ndaq:ResumptionQuoteTime />
+      <ndaq:ResumptionTradeTime />
+    </item>
+    <item>
+      <title>UCFIW</title>
+      <pubDate>Wed, 01 Oct 2025 04:00:00 GMT</pubDate>
+      <ndaq:HaltDate>10/01/2025</ndaq:HaltDate>
+      <ndaq:HaltTime>11:28:10.000</ndaq:HaltTime>
+      <ndaq:IssueSymbol>UCFIW</ndaq:IssueSymbol>
+      <ndaq:IssueName>CN Healthy Food Tech Warrant</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>T12</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate />
+      <ndaq:ResumptionQuoteTime />
+      <ndaq:ResumptionTradeTime />
+    </item>
+    <item>
+      <title>UCFI</title>
+      <pubDate>Wed, 01 Oct 2025 04:00:00 GMT</pubDate>
+      <ndaq:HaltDate>10/01/2025</ndaq:HaltDate>
+      <ndaq:HaltTime>11:28:10.000</ndaq:HaltTime>
+      <ndaq:IssueSymbol>UCFI</ndaq:IssueSymbol>
+      <ndaq:IssueName>CN Healthy Food Tech Group CS</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>T12</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate />
+      <ndaq:ResumptionQuoteTime />
+      <ndaq:ResumptionTradeTime />
+    </item>
+    <item>
+      <title>OST</title>
+      <pubDate>Fri, 12 Sep 2025 04:00:00 GMT</pubDate>
+      <ndaq:HaltDate>09/12/2025</ndaq:HaltDate>
+      <ndaq:HaltTime>12:24:23</ndaq:HaltTime>
+      <ndaq:IssueSymbol>OST</ndaq:IssueSymbol>
+      <ndaq:IssueName>Ostin Tech Grp Co Ord Cl A Ord</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>T12</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate />
+      <ndaq:ResumptionQuoteTime />
+      <ndaq:ResumptionTradeTime />
+    </item>
+    <item>
+      <title>SVA</title>
+      <pubDate>Fri, 22 Feb 2019 05:00:00 GMT</pubDate>
+      <ndaq:HaltDate>02/22/2019</ndaq:HaltDate>
+      <ndaq:HaltTime>16:02:01</ndaq:HaltTime>
+      <ndaq:IssueSymbol>SVA</ndaq:IssueSymbol>
+      <ndaq:IssueName>Sinovac Biotech, Ltd Ord Shrs</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>T12</ndaq:ReasonCode>
+      <ndaq:PauseThresholdPrice />
+      <ndaq:ResumptionDate />
+      <ndaq:ResumptionQuoteTime />
+      <ndaq:ResumptionTradeTime />
+    </item>
+  </channel>
+</rss>

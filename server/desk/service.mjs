@@ -22,6 +22,8 @@ import { toPortable, fromPortable, decodeSteps, compressBody, decompressBody, BI
 import { ReplaySession, checkSpeed, checkStep, GRID_MS } from './replay.mjs';
 import { normaliseSignalSettings, signalOptions } from './signal-settings.mjs';
 import { BreadthReader } from './breadth.mjs';
+import { CatalystReader } from './catalysts.mjs';
+import { normaliseCatalystSettings } from '../../src/core/catalysts.mjs';
 import { BREADTH_DEFAULTS, normaliseBreadthSettings } from '../../src/core/breadth.mjs';
 import { SECTOR_DEFAULTS, THEME_DEFAULTS, normaliseFunds } from '../../src/core/rotation.mjs';
 import { MEGA_DEFAULTS } from '../../src/core/megacaps.mjs';
@@ -218,6 +220,9 @@ export class DeskService {
     this.gex = new GexService(this);
     // Watch panels (Regime, Anchors, Internals, Fear): one Schwab reader shared by every open breadth panel (breadth.mjs).
     this.breadth = new BreadthReader({ api: () => this.sources.get('schwab').api, connected: () => this.sourceStatus.schwab?.state === 'connected', settings: () => this.settings.breadth });
+    // Filings and Halts panels: one reader of the SEC's filing list and the exchanges' halt lists, running only while one of those panels is open (catalysts.mjs).
+    this.catalysts = new CatalystReader({ settings: () => this.settings.catalysts, instruments: () => this.settings.instruments,
+      schwabStatus: () => Object.fromEntries(Object.entries(this.sourceStatus.schwab?.facts?.quotes || {}).filter(([, f]) => typeof f?.status === 'string').map(([sym, f]) => [sym, f.status])) });
     this.bookMakers = new BookMakers(); // per live market, the maker lists of its latest book image (Schwab books; DOM and snapshot API detail, never engine state)
     this.patterns = new PatternStore(runtime);
     this.isSource = sourceChecker(this); // built-in and registered adapter sources (DEFINITIONS B5)
@@ -308,6 +313,7 @@ export class DeskService {
     for (const r of this.replays.values()) await step('replay ' + r.group + ' close', () => r.session.close());
     await step('GEX close', () => this.gex.close());
     await step('breadth reader stop', () => this.breadth.stop());
+    await step('filings and halts reader stop', () => this.catalysts.stop());
     await step('verified reads save', () => this.saveVerifiedReads());
     for (const [name, s] of this.sources) {
       await step('source ' + name + ' stop', async () => {
@@ -752,7 +758,7 @@ export class DeskService {
     this.clientSeq = (this.clientSeq || 0) + 1; client.label = 'client #' + this.clientSeq + ' (connected ' + new Date().toISOString().slice(11, 19) + ' UTC)'; // names the client in log lines (which browser page started a futures-option board)
     this.clients.add(client);
     ws.onmessage = text => { void this.clientMessage(client, text); };
-    ws.onclose = () => { this.clients.delete(client); for (const id of client.watching) this.watchers.get(id)?.delete(client); for (const id of client.orders || []) this.orderUnwatch(client, id); this.gex.dropClient(client); this.breadth.remove(client); };
+    ws.onclose = () => { this.clients.delete(client); for (const id of client.watching) this.watchers.get(id)?.delete(client); for (const id of client.orders || []) this.orderUnwatch(client, id); this.gex.dropClient(client); this.breadth.remove(client); this.catalysts.remove(client); };
     client.send({ t: 'hello', version: 2, platform: process.platform, status: this.status(), settings: this.publicSettings(), alerts: { rules: this.alerts.rules, log: this.alerts.log.slice(-50) }, browserRestore: this.browserState.pending });
     return client;
   }
@@ -863,6 +869,16 @@ export class DeskService {
           return reply({ ok: true, result: await this.gex.refresh(m.id, mode) });
         }
         case 'gex-unwatch': this.gex.remove(client, m.id); return reply({ ok: true });
+        // Filings and Halts panels: a window with one open gets { t: 'catalysts' } snapshots (catalysts.mjs). The SEC contact address is saved here and never sent back to a window.
+        case 'catalysts-watch': return reply({ ok: true, snapshot: this.catalysts.add(client) });
+        case 'catalysts-unwatch': this.catalysts.remove(client); return reply({ ok: true });
+        case 'catalysts-settings': {
+          const cur = normaliseCatalystSettings(this.settings.catalysts), inp = m.settings && typeof m.settings === 'object' ? m.settings : {};
+          if ('contact' in inp && !normaliseCatalystSettings({ contact: inp.contact }).contact) return reply({ ok: false, error: 'That does not look like an email address.' });
+          this.settings.catalysts = normaliseCatalystSettings({ ...cur, ...inp });
+          await this.saveSettings(); this.catalysts.settingsChanged();
+          return reply({ ok: true, settings: { symbols: this.settings.catalysts.symbols, contactSet: Boolean(this.settings.catalysts.contact) } });
+        }
         // Watch panels: a window with a breadth panel open gets a { t: 'breadth' } snapshot every second (breadth.mjs).
         case 'breadth-watch': return reply({ ok: true, snapshot: this.breadth.add(client), defaults: BREADTH_DEFAULTS });
         case 'breadth-unwatch': this.breadth.remove(client); return reply({ ok: true });
