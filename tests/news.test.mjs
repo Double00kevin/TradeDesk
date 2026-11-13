@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { NEWS_FEEDS, activeFeeds, cashtags, exchangeTickers, feedText, mergeNews, newsStore, parseFeed, pruneNews, stories, titleKey, urlKey } from '../src/core/news.mjs';
+import { BROAD_FUNDS, NEWS_FEEDS, activeFeeds, cashtags, namesMine, exchangeTickers, feedText, mergeNews, newsStore, parseFeed, pruneNews, stories, titleKey, urlKey } from '../src/core/news.mjs';
 import { NewsReader } from '../server/desk/news.mjs';
 
 const fx = id => readFileSync(new URL('./fixtures/news/' + id + (id === 'stn' ? '.json' : '.xml'), import.meta.url), 'utf8');
@@ -95,6 +95,14 @@ test('a feed that refuses is left alone for 10 minutes; one that sends something
   assert.equal(by.benzinga.state, 'blocked'); assert.match(by.benzinga.note, /left alone for 10 minutes/); assert.equal(w.reader.src.benzinga.tryAt, w.clock.now + 10 * 60e3);
   assert.equal(by.stocktitan.state, 'error'); assert.match(by.stocktitan.note, /not the feed/); assert.equal(by.stn.state, 'ok'); assert.equal(s.items.length > 20, true);
   w.clock.now += 5 * 60e3; assert.equal(w.reader.snapshot().sources.find(x => x.id === 'stn').state, 'stale', 'no answer for five minutes');
+});
+
+test('market news tagged only with an index fund is not "about one of Kevin\'s stocks"', async () => {
+  const mine = new Set(['SPY', 'QQQ', 'NVDA']);
+  assert.equal(namesMine({ tickers: ['SPY', 'QQQ'] }, mine), false); assert.equal(namesMine({ tickers: ['NVDA', 'SPY'] }, mine), true); assert.equal(namesMine({ tickers: ['AMD'] }, mine), false); assert.ok(BROAD_FUNDS.includes('QQQ'));
+  const w = world({ instruments: [{ id: 'schwab|US:SPY' }, { id: 'schwab|US:QQQ' }, { id: 'schwab|US:SPCX' }] }); await w.readAll(); const s = w.reader.snapshot();
+  assert.deepEqual(s.mine, ['SPY', 'QQQ', 'SPCX']); assert.deepEqual(s.mineItems.map(x => x.tickers), [['SPCX']], 'the SPY, QQQ market headline stays under All');
+  assert.equal(s.items.some(x => x.tickers.join() === 'SPY,QQQ' && !x.mine), true);
 });
 
 test('feeds with an open terms question stay off until Kevin switches them on', async () => {

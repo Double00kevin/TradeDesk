@@ -24,6 +24,11 @@ export const NEWS_FEEDS = [
   { id: 'financialjuice', name: 'FinancialJuice', url: 'https://www.financialjuice.com/feed.ashx?xy=rss', ask: 'Off: FinancialJuice\'s terms ask for its written permission before a program reads the site, though it links this feed publicly.' },
 ];
 
+/** Index funds: feeds tag general market news with these, so they do not make a headline "about one of Kevin's stocks". */
+export const BROAD_FUNDS = ['SPY', 'QQQ', 'IWM', 'DIA', 'VOO', 'VTI'];
+/** Whether a story names one of Kevin's stocks (index funds aside). */
+export const namesMine = (story, mine) => story.tickers.some(t => mine.has(t) && !BROAD_FUNDS.includes(t));
+
 /** The feeds to ask: every feed with no open question, and those Kevin has switched on. */
 export const activeFeeds = (feeds, on = []) => feeds.filter(f => !f.ask || on.includes(f.id));
 

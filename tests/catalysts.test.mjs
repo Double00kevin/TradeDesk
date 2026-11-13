@@ -43,7 +43,7 @@ test('what a filing is, from its form and items alone', () => {
   assert.deepEqual(c('SCHEDULE 13D/A'), ['holder', 'Big holder, active (13D) (amended)', true]); assert.deepEqual(c('SCHEDULE 13G'), ['holder', 'Big holder, passive (13G)', false]);
   assert.deepEqual(c('SC 13D'), ['other', 'SC 13D', false], 'the old name is not used any more');
   assert.deepEqual(c('4'), ['insider', 'Insider trade (Form 4)', false]); assert.deepEqual(c('144'), ['insider', 'Insider plans to sell (144)', false]);
-  assert.deepEqual(c('10-Q'), ['report', 'Quarterly report', false]); assert.deepEqual(c('NT 10-K'), ['news', 'Late report notice (NT 10-K)', true]); assert.deepEqual(c('DEFA14A'), ['other', 'DEFA14A', false]);
+  assert.deepEqual(c('10-Q'), ['report', 'Quarterly report', false]); assert.deepEqual(c('NT 10-K'), ['news', 'Late report notice (NT 10-K)', true]); assert.deepEqual(c('DEFA14A'), ['other', 'Extra proxy material (DEFA14A)', false]); assert.deepEqual(c('CERT'), ['other', 'Exchange approved a listing (CERT)', false]); assert.deepEqual(c('8-A12B/A'), ['other', 'Registering a security on an exchange (8-A12B) (amended)', false]); assert.deepEqual(c('XYZ-1'), ['other', 'XYZ-1', false]);
 });
 
 test('tickers come from the SEC table; a company history gives the same acceptance time as the list (its times are UTC)', () => {
@@ -124,7 +124,7 @@ test('the SEC is told the contact address, the exchanges are not, and the snapsh
   const s = w.reader.snapshot();
   assert.equal(JSON.stringify(s).includes('desk@example.com'), false); assert.equal(s.settings.contactSet, true); assert.deepEqual(s.mine, ['FACT', 'TE']);
   assert.equal(s.filings.state, 'ok'); assert.equal(s.filings.total, 141);
-  assert.deepEqual(s.filings.mine.map(r => [r.tickers[0], r.form, r.kind, r.label, r.alert, r.live]), [['TE', 'SCHEDULE 13D/A', 'holder', 'Big holder, active (13D) (amended)', true, false], ['FACT', 'DEFA14A', 'other', 'DEFA14A', false, false], ['FACT', '8-K', 'news', 'Other news', true, false]]);
+  assert.deepEqual(s.filings.mine.map(r => [r.tickers[0], r.form, r.kind, r.label, r.alert, r.live]), [['TE', 'SCHEDULE 13D/A', 'holder', 'Big holder, active (13D) (amended)', true, false], ['FACT', 'DEFA14A', 'other', 'Extra proxy material (DEFA14A)', false, false], ['FACT', '8-K', 'news', 'Other news', true, false]]);
   assert.equal(s.filings.mine[0].by, 'Encompass Capital Advisors LLC', 'who filed about the company');
   assert.deepEqual(s.filings.offerings.map(r => [r.form, r.tickers[0] ?? null]), [['424B4', 'JEM'], ['424B3', 'NRUC'], ['253G2', null]]);
   assert.equal(s.filings.delay.n, 0, 'filings already on the list when the desk looked are not timed');

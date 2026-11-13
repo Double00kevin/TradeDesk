@@ -11,9 +11,13 @@ import { NEWS_FEEDS } from '../../core/news.mjs';
 
 const CT = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', hourCycle: 'h23', hour: '2-digit', minute: '2-digit', second: '2-digit' });
 const CT_DAY = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', month: 'short', day: 'numeric' });
+const CT_YEAR = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', year: 'numeric' });
 const clock = (ms: number) => CT.format(new Date(ms));
-/** A time in CT; the date too when it is not today. */
-export const when = (ms: number, now: number) => (CT_DAY.format(new Date(ms)) === CT_DAY.format(new Date(now)) ? '' : CT_DAY.format(new Date(ms)) + ' ') + clock(ms);
+/** A time in CT; the date too when it is not today, and the year when it is not this year. */
+export function when(ms: number, now: number) {
+  const d = new Date(ms), n = new Date(now), year = CT_YEAR.format(d), sameYear = year === CT_YEAR.format(n);
+  return (sameYear && CT_DAY.format(d) === CT_DAY.format(n) ? '' : CT_DAY.format(d) + (sameYear ? ' ' : ', ' + year + ' ')) + clock(ms);
+}
 const span = (ms: number) => { const s = Math.max(0, Math.round(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
 const delayText = (d: any) => d?.n ? 'shown a median ' + d.median + ' s after the event (' + d.n + ' measured, worst ' + d.max + ' s)' : 'delay not measured yet';
 
@@ -150,7 +154,7 @@ export function createNewsPanel(ctx: DeskContext, state: any, doc: Document, tit
         h('td', { class: 'dim', doc: d }, r.sources.join(', '))));
     }
     const mine: string[] = s.mine || [];
-    const note = tab === 'mine' ? 'Your stocks' + (mine.length ? ' (' + mine.join(', ') + ')' : '') + ': a sound plays for a new press release. A stock is matched only when the source names its ticker.'
+    const note = tab === 'mine' ? 'Your stocks' + (mine.length ? ' (' + mine.join(', ') + ')' : '') + ': a sound plays for a new press release. A stock is matched only when the source names its ticker; market news tagged only SPY or QQQ is under All.'
       : tab === 'macro' ? 'Macro squawk from FinancialJuice: economic numbers, the Fed, central banks, energy.' : 'Every headline with the same story from several sources shown once. No sound here.';
     const fj = (s.sources || []).find((x: any) => x.id === 'financialjuice');
     const empty = tab === 'macro' && fj?.state === 'off' ? 'The macro feed is switched off. ' + String(fj.note).replace(/^Off: /, '') + ' You can switch it on in this panel\'s settings.' : tab === 'mine' ? (mine.length ? 'No headlines for your stocks yet.' : 'No stocks to follow yet. Add a stock to the desk, or type tickers in this panel\'s settings.') : 'No headlines yet; the feeds are read over the first minute.';

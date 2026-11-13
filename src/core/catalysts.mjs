@@ -76,6 +76,8 @@ const OFFERING = [
 ];
 // Never useful to a day trader and most of the list's volume: fund paperwork, bank structured notes, asset-backed deals, private placements.
 const NOISE = /^(13F-|485|497|ABS-|N-|424B2$|FWP$|D$|40-17|24F-2|NPORT|SD$|X-17A|MA-|TA-|CFPORTAL|C$|C-|1-[AKSUZ]|ATS-|REVOKED|SEC STAFF|UPLOAD|CORRESP|13FCONP)/;
+/** Forms that are paperwork to a day trader, in plain words (quiet, shown for Kevin's own stocks only). */
+const OTHER_WORDS = { CERT: 'Exchange approved a listing', '8-A12B': 'Registering a security on an exchange', '8-A12G': 'Registering a security', 'DEF 14A': 'Proxy statement', DEFA14A: 'Extra proxy material', DEFM14A: 'Merger proxy statement', 'PRE 14A': 'Draft proxy statement', 'S-8': 'Shares registered for employee plans', ARS: 'Annual report to shareholders', '11-K': 'Employee plan annual report' };
 export const KIND_WORD = { offering: 'Offering', news: 'News', holder: 'Big holder', insider: 'Insider', report: 'Report', other: 'Other' };
 /**
  * What a filing is, from its form and its 8-K items alone (the document is never opened).
@@ -99,7 +101,7 @@ export function classifyFiling(form, items = []) {
   if (/^[345]$/.test(base)) return { kind: 'insider', label: tag('Insider ' + (base === '3' ? 'first report' : 'trade') + ' (Form ' + base + ')'), alert: false };
   if (base === '144') return { kind: 'insider', label: tag('Insider plans to sell (144)'), alert: false };
   if (/^(10-Q|10-K|20-F|40-F|10-KT|10-QT)$/.test(base)) return { kind: 'report', label: tag({ '10-Q': 'Quarterly report', '10-K': 'Annual report' }[base] || 'Periodic report (' + base + ')'), alert: false };
-  return { kind: 'other', label: tag(form), alert: false };
+  return { kind: 'other', label: tag(OTHER_WORDS[base] ? OTHER_WORDS[base] + ' (' + base + ')' : form), alert: false };
 }
 
 /** The SEC's ticker table ({ n: { cik_str, ticker } }) as two look-ups. A company's first ticker is its main one. */

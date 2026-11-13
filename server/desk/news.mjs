@@ -3,7 +3,7 @@
 // polite: one feed every 10 seconds in turn (each feed once a minute), "not changed" answers honoured, and a feed that
 // refuses is left alone for 10 minutes.
 
-import { NEWS_FEEDS, activeFeeds, mergeNews, newsStore, parseFeed, pruneNews, stories } from '../../src/core/news.mjs';
+import { NEWS_FEEDS, activeFeeds, mergeNews, namesMine, newsStore, parseFeed, pruneNews, stories } from '../../src/core/news.mjs';
 import { delayStats, deskStocks, normaliseCatalystSettings } from '../../src/core/catalysts.mjs';
 
 const DAY = 86400e3;
@@ -57,7 +57,7 @@ export class NewsReader {
     if (parts.length) this.log('[news] how late each feed showed a headline: ' + parts.join('; '));
   }
   snapshot() {
-    const now = this.now(), mine = new Set(this.mine()), cfg = this.cfg(), on = new Set(this.active().map(f => f.id)), all = stories(this.store).map(s => ({ ...s, mine: s.tickers.some(t => mine.has(t)) }));
+    const now = this.now(), mine = new Set(this.mine()), cfg = this.cfg(), on = new Set(this.active().map(f => f.id)), all = stories(this.store).map(s => ({ ...s, mine: namesMine(s, mine) }));
     return {
       at: now, mine: [...mine], total: all.length, settings: { symbols: cfg.symbols, contactSet: Boolean(cfg.contact), newsOn: cfg.newsOn },
       sources: this.feeds.map(f => { const s = this.src[f.id]; if (!on.has(f.id)) return { id: f.id, name: f.name, state: 'off', note: f.ask, lastOk: null, items: 0, delay: delayStats([]) }; return { id: f.id, name: f.name, state: s.state === 'ok' && now - s.lastOk > 3 * this.everyMs + 30e3 ? 'stale' : s.state, note: s.note, lastOk: s.lastOk || null, items: s.count, delay: delayStats(s.delays) }; }),
