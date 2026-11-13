@@ -95,7 +95,7 @@ test('outside regular hours every price is the session close, and the change sta
 });
 
 test('the reader: the funds ride in the one quote request; their history is asked one request at a time, 3 seconds apart', async () => {
-  let now = OPEN + 60 * MIN; const asked = { quotes: [], minute: [], daily: [] }, saved = { themes: [{ symbol: 'SMH', label: 'Semis', group: 'Tech' }, { symbol: 'ARKK', label: 'Innovation', group: 'Tech' }], sectors: [{ symbol: 'XLK', label: 'Technology' }] };
+  let now = OPEN + 60 * MIN; const asked = { quotes: [], minute: [], daily: [] }, saved = { themes: [{ symbol: 'SMH', label: 'Semis', group: 'Tech' }, { symbol: 'ARKK', label: 'Innovation', group: 'Tech' }], sectors: [{ symbol: 'XLK', label: 'Technology' }], megacaps: [{ symbol: 'XLK', label: 'the mega-caps list has its own test; here it repeats XLK' }] };
   const api = {
     quotes: async list => { asked.quotes.push(list); return Object.fromEntries(list.filter(s => !s.startsWith('/')).map(s => [s, { quote: { lastPrice: 101, closePrice: 100, openPrice: 100, tradeTime: now - 500, quoteTime: now - 500 } }])); },
     priceHistory: async sym => { asked.minute.push(sym); if (sym === 'XLK' && asked.minute.filter(s => s === 'XLK').length === 1) throw Error('boom'); return { candles: bars(OPEN, 60, 100) }; },
@@ -130,5 +130,5 @@ test('the reader: the funds ride in the one quote request; their history is aske
   r.stop();
   // No saved lists: Kevin's starting lists.
   const plain = new BreadthReader({ api: () => api, connected: () => true, settings: () => undefined, now: () => now });
-  assert.equal(plain.fundSymbols().length, 37); assert.equal(plain.snapshot().rotation.themes.rows.length, 26); assert.equal(plain.snapshot().rotation.sectors.rows.length, 11);
+  assert.equal(plain.fundSymbols().length, 44, 'the 37 funds and the 7 mega-cap stocks'); assert.equal(plain.snapshot().rotation.themes.rows.length, 26); assert.equal(plain.snapshot().rotation.sectors.rows.length, 11);
 });

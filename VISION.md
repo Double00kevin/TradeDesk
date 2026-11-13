@@ -1,16 +1,16 @@
 # TradeDesk vision — the end goal
 
-Kevin's one place for day trading: a self-hosted trading terminal, built as modules inside TradeDesk's workspace (panels, popouts, saved layouts). Kevin sees everything on screen, and Claude sees the same data as his wingman. Orders stay in thinkorswim.
+Kevin's one place for day trading: a self-hosted trading terminal, built as modules (panels, popouts, saved layouts). Kevin sees everything on screen, and Claude sees the same data as his wingman. Orders stay in thinkorswim.
 
-Kevin day trades stocks (long-only momentum, Schwab IRA) and ES/NQ futures equally. Neither comes first: the terminal serves both.
+Kevin day trades stocks (long-only momentum, Schwab IRA) and ES/NQ futures equally. Neither comes first.
 
 ## Principles
 
-- **See it on screen.** Every number the wingman talks about is visible to Kevin too, so he learns to read it himself.
+- **See it on screen.** Every number the wingman talks about is on Kevin's screen too, so he learns to read it.
 - **One module at a time.** Build it, trade with it in real sessions, then build the next.
-- **Every module is a widget.** Each build is its own panel that Kevin can place, pop out and save into any layout. A widget works alone: it never needs another widget to be open. Layouts are arranged by Kevin, not built by Claude.
-- **Free data first.** Schwab Trader API and Rithmic first; free public sources (SEC EDGAR, Nasdaq halts, FRED) are allowed too. A paid feed needs Kevin's OK, with the cost stated.
-- **Fails safe.** If the desk breaks, thinkorswim still has everything. Trading never depends on TradeDesk.
+- **Every module is a widget.** Each build is its own panel Kevin can place, pop out and save into any layout. It works alone, with no other widget open. Kevin arranges layouts, not Claude.
+- **Free data first.** Schwab and Rithmic first; free public sources (SEC EDGAR, Nasdaq halts, FRED) too. A paid feed needs Kevin's OK, with the cost stated.
+- **Fails safe.** If the desk breaks, thinkorswim still has everything.
 - **Kevin's own studies and drawings.** Custom studies and a full drawing toolbox are core, not extras.
 
 ## How a session flows
@@ -26,7 +26,7 @@ Kevin day trades stocks (long-only momentum, Schwab IRA) and ES/NQ futures equal
 
 ## Breadth defaults (Kevin, 2026-11-11)
 
-Starting values; changeable.
+Changeable.
 
 - **Regime, daily:** SPY and QQQ above the 20-day average and yesterday's high = bullish; below the average and yesterday's low = bearish; otherwise, or if they disagree, mixed.
 - **Regime, intraday:** above VWAP and the opening range (8:30–8:45 CT) high = bullish; below both = bearish. Bullish daily with bearish intraday is a dip-buy day, not a chase day.
@@ -38,11 +38,13 @@ Otherwise yellow. Outside regular hours, prices are the session close, as are th
 
 **Futures board:** change from prior settlement; strength: day rank plus last 15 minutes. **Sectors and Themes:** ranked by today’s change; lists editable.
 
-**Macro (2026-11-12):** 10-year and 30-year yields, dollar (UUP), oil, gold, bitcoin, junk bonds (HYG). Headwind = 10-year yield and dollar both up today and rising over 15 minutes; tailwind = both down and falling; otherwise mixed. A 15-minute move under 0.02% (yields: half a hundredth) is flat. "Credit not confirming" when HYG is down 0.10% or more with QQQ up 0.10% or more. Outside stock hours the yield and dollar rows read the 10-year note and euro futures, flipped and labelled (a deliberate exception); the yield row too after 2:00 PM CT, when its index stops.
+**Macro (2026-11-12):** 10-year and 30-year yields, dollar (UUP), oil, gold, bitcoin, junk bonds (HYG). Headwind = 10-year yield and dollar both up today and rising over 15 minutes; tailwind = both down and falling; otherwise mixed. A 15-minute move under 0.02% (yields: half a hundredth) is flat. "Credit not confirming" when HYG is down 0.10% or more with QQQ up 0.10% or more. Outside stock hours the yield and dollar rows read the 10-year note and euro futures, flipped and labelled; the yield row too after 2:00 PM CT, when its index stops. No read while those futures are not trading.
+
+**Mega-caps (2026-11-13):** the seven biggest stocks against QQQ, each counting once; list editable. Narrow = QQQ up but fewer than half of them up. Outside regular hours their premarket or after-hours move shows beside the close, tagged.
 
 ## Layouts
 
-A layout is a saved arrangement of widgets. The first is **Default**; Kevin creates and names others. There is no built-in "stock desk" or "futures desk".
+A layout is a saved arrangement of widgets. The first is **Default**; Kevin creates and names others. No built-in "stock desk" or "futures desk".
 
 ## Terms
 
@@ -55,10 +57,10 @@ Defaults; Kevin may change them to match his thinkorswim studies.
 
 | Module | What it shows | Status |
 |---|---|---|
-| Watch panels | Regime, Anchors, Internals, Fear, Futures, Sectors, Themes, Macro. Kevin’s three checks show green, yellow or red. The panels show; the size call stays Kevin’s | **Built**; in real-session trial. Mega-caps to build |
+| Watch panels | Regime, Anchors, Internals, Fear, Futures, Sectors, Themes, Macro, Mega-caps. Kevin’s three checks show green, yellow or red. The panels show; the size call stays Kevin’s | **Built**; in real-session trial |
 | Scanner and watchlist | One scan engine (keeps a list of stocks fresh, filters and sorts it); each scan is a saved set of filters on it. Momo scan: price $2–250, % change ≥ 5, pace RVOL ≥ 2, dollar volume ≥ $5M, float under ~100M; columns like gap %, premarket volume, % from HOD, VWAP distance, ATR used | **To build from scratch.** Whole-market scan and float may need a paid source |
 | Premarket prep | Gappers, premarket volume, key levels, Kevin's plan | Prep panel exists (prior-session levels + plan notes); gappers **to build** as a scan on the scanner engine |
-| News, filings, calendars | Headlines, SEC filings, halts, economic and earnings calendars | **To build.** SEC EDGAR, Nasdaq halts and FRED are free; real-time headlines may cost money |
+| News, filings, calendars | Headlines, SEC filings, halts, economic and earnings calendars | **To build.** Real-time headlines may cost money |
 | Journal | Trades, P/L, review notes | Built |
 | AI wingman | Claude reads the desk's live data (breadth, scanner hits, levels, the chart Kevin is on) and talks it through | **To build.** Read-only connection from Claude Desktop / Claude Code to the desk; no order tools, ever |
 
@@ -66,7 +68,7 @@ The trade widgets are built; see [NOTES.md](NOTES.md).
 
 ## When a module is done
 
-Kevin says so, after using it in real sessions. Claude asks him after about three sessions.
+Kevin says so, after real sessions. Claude asks him after about three.
 
 ## Out of scope
 

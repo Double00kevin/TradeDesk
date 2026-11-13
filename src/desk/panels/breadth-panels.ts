@@ -1,4 +1,4 @@
-// Watch panels: Regime, Anchors vs VWAP, Internals, Fear, Futures, Sectors, Themes and Macro. Each is its own panel and works alone; all read the one
+// Watch panels: Regime, Anchors vs VWAP, Internals, Fear, Futures, Sectors, Themes, Macro and Mega-caps. Each is its own panel and works alone; all read the one
 // breadth feed (breadth-feed.ts) and share one set of rule numbers, changed from any panel's settings button and saved by
 // the desk server. The rules and their starting values are Kevin's (VISION.md, "Breadth defaults"). The panels show reads
 // in coaching words; they never say what to do or what size to trade.
@@ -192,21 +192,22 @@ export function createFuturesPanel(ctx: DeskContext, state: any, doc: Document, 
 }
 
 // Sectors and Themes: one fund per sector or theme, ranked by today's change. Rules: src/core/rotation.mjs.
-type Board = 'sectors' | 'themes';
-const BOARD_NAME: Record<Board, string> = { sectors: 'Sectors', themes: 'Themes' };
+type Board = 'sectors' | 'themes' | 'megacaps';
+const BOARD_NAME: Record<Board, string> = { sectors: 'Sectors', themes: 'Themes', megacaps: 'Mega-caps' };
 const THEME_VIEWS: [string, string][] = [['short', 'Top and bottom 5'], ['all', 'All, ranked'], ['groups', 'By group']];
 
 async function openRotationSettings(which: Board, ctx: DeskContext, s: BreadthSnapshot | null, doc: Document) {
-  const b = s?.rotation?.[which]; if (!s?.settings || !b) { toast('Settings open once the first numbers have arrived.', 'warn', doc); return; }
+  const b = which === 'megacaps' ? s?.megacaps : s?.rotation?.[which]; if (!s?.settings || !b) { toast('Settings open once the first numbers have arrived.', 'warn', doc); return; }
+  const thing = which === 'megacaps' ? 'stock' : 'fund';
   const f = form([{ key: 'rotationMinutes', label: 'Gaining or fading: move over the last (minutes)', type: 'number', min: 1, max: 30, step: 1 }], s.settings, doc);
   const box = h('textarea', { class: 'breadth-funds', rows: Math.min(18, b.funds.length + 2), spellcheck: 'false', doc }) as HTMLTextAreaElement; box.value = fundsToText(b.funds);
-  const body = h('div', { doc }, f.el, h('div', { class: 'form-label', doc }, 'The funds, one per line: SYMBOL | Name' + (which === 'themes' ? ' | Group' : '')), box,
-    h('p', { class: 'form-hint', doc }, 'Stock and ETF symbols only, up to 40. A line the desk cannot read is left out. The minutes setting is shared by Sectors and Themes. Measured against ' + b.benchmark.symbol + '.'));
+  const body = h('div', { doc }, f.el, h('div', { class: 'form-label', doc }, 'The ' + thing + 's, one per line: SYMBOL | Name' + (which === 'themes' ? ' | Group' : '')), box,
+    h('p', { class: 'form-hint', doc }, 'Stock and ETF symbols only, up to 40. A line the desk cannot read is left out. The minutes setting is shared by Sectors, Themes and Mega-caps. Measured against ' + b.benchmark.symbol + '.'));
   const choice = await dialog(BOARD_NAME[which] + ' panel settings', body, [{ id: 'save', label: 'Save', kind: 'primary' }, { id: 'reset', label: 'Reset to the starting list', kind: 'outline' }, { id: 'close', label: 'Cancel' }], doc);
   if (choice === 'close') return;
   try {
     await ctx.conn.request('breadth-settings', { settings: choice === 'reset' ? { rotationMinutes: 15, [which]: null } : { ...f.get(), [which]: fundsFromText(box.value) } });
-    toast(choice === 'reset' ? 'Back to the starting list.' : 'Settings saved. A new fund fills in over the next minute.', 'info', doc);
+    toast(choice === 'reset' ? 'Back to the starting list.' : 'Settings saved. A new ' + thing + ' fills in over the next minute.', 'info', doc);
   } catch (e) { toast('Settings not saved: ' + (e as Error).message, 'error', doc); }
 }
 
@@ -302,4 +303,33 @@ export function createMacroPanel(ctx: DeskContext, state: any, doc: Document, ti
       ...m.notes.map((n: string) => h('div', { class: 'dim breadth-detail', doc: d }, n))];
   }, { settings: openMacroSettings, gearTitle: 'Settings: the Macro panel\'s numbers',
     where: s => s.state === 'open' ? 'stock market open' : 'stock market closed: yield and dollar read from futures, flipped' });
+}
+
+// Mega-caps: the biggest stocks against QQQ, with one read in words (broad or narrow). Rules: src/core/megacaps.mjs.
+const MEGA_BADGE: Record<string, [string, string]> = { 'broad-up': ['Broad', 'green'], 'broad-down': ['Broad', 'red'], narrow: ['Narrow', 'yellow'], holding: ['Holding up', 'yellow'], flat: ['Flat', 'unknown'], unknown: ['No read yet', 'unknown'] };
+
+export function createMegacapsPanel(ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel {
+  return watchPanel(ctx, state, doc, title, 'megacaps', 'Mega-caps', (s, d) => {
+    const b = s.megacaps; if (!b) return [h('div', { class: 'dim breadth-wait', doc: d }, 'Waiting for the first numbers from Schwab…')];
+    // Rounded first, so a move too small to show reads 0.00%, not −0.00%.
+    const pct = (raw: number | null) => { if (raw == null) return h('span', { class: 'dim', doc: d }, '—'); const v = Math.round(raw * 100) / 100 || 0; return h('span', { class: v > 0 ? 'breadth-up' : v < 0 ? 'breadth-down' : '', doc: d }, signed(v, 2) + '%'); };
+    const ext = b.ext, extName = ext ? ext.when[0].toUpperCase() + ext.when.slice(1) : '';
+    const extCell = (x: any) => h('td', { doc: d, title: x ? 'Last trade ' + px(x.last) + ' at ' + ctTime(x.time) + ', against the ' + px(x.base) + ' close' : 'No ' + (ext?.when || '') + ' trade seen' }, pct(x ? x.pct : null));
+    const heads = ['', s.state === 'open' ? 'Last' : 'Close', 'Today', 'vs QQQ', 'vs VWAP', b.minutes + ' min', ...(ext ? [extName] : [])];
+    const table = h('table', { class: 'breadth-table breadth-rank', doc: d }, h('tr', { doc: d }, ...heads.map(x => h('th', { doc: d }, x))));
+    for (const r of b.rows as any[]) {
+      table.append(h('tr', { doc: d },
+        h('th', { doc: d, title: r.symbol + (r.prev == null ? '' : ' · close before: ' + px(r.prev)) }, h('span', { class: 'breadth-fund', doc: d }, r.label), h('span', { class: 'dim breadth-sym', doc: d }, r.symbol)),
+        h('td', { doc: d }, value(d, s, { value: r.last, time: r.time, stale: r.stale }, px)),
+        h('td', { doc: d }, pct(r.pct)), h('td', { doc: d }, pct(r.rel)),
+        h('td', { class: r.above == null ? 'dim' : r.above ? 'breadth-up' : 'breadth-down', doc: d, title: r.vwap == null ? 'VWAP not read yet' : 'VWAP ' + px(r.vwap) }, r.above == null ? '—' : (r.above ? '▲ ' : '▼ ') + (r.vsVwap == null ? '' : signed(Math.round(r.vsVwap * 100) / 100 || 0, 2) + '%')),
+        h('td', { doc: d, title: r.ago == null ? 'No price from ' + b.minutes + ' minutes ago yet' : b.minutes + ' minutes ago: ' + px(r.ago) }, pct(r.pctRecent)),
+        ext ? extCell(r.ext) : null));
+    }
+    const [word, colour] = MEGA_BADGE[b.read.state] || MEGA_BADGE.unknown;
+    return [h('div', { class: 'breadth-read', doc: d }, h('span', { class: 'dim', doc: d }, 'Mega-caps and QQQ'), h('span', { class: 'breadth-badge ' + colour, doc: d }, word)),
+      ...b.words.map((w: string) => h('div', { class: 'breadth-note', doc: d }, w)),
+      h('div', { class: 'breadth-session', doc: d }, 'QQQ ', pct(b.benchmark.pct), s.state === 'open' ? ' today' : ' on the day', ext ? ' · ' + ext.when + ' ' : null, ext ? pct(ext.qqq ? ext.qqq.pct : null) : null, ext ? ' (as of ' + CT_SHORT.format(new Date(ext.asOf)) + ' CT)' : null, ' · VWAP from the 8:30 CT open, regular hours only'), table,
+      h('div', { class: 'dim breadth-detail', doc: d }, 'Every stock counts once, whatever its size in the index. Narrow: QQQ is up but fewer than half of these are.')];
+  }, { settings: (c, s, d) => openRotationSettings('megacaps', c, s, d), gearTitle: 'Settings: the Mega-caps stock list' });
 }

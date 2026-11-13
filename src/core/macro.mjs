@@ -101,7 +101,8 @@ export function macroBoard({ now, open, quotes = {}, minute = {}, daily = {}, sa
 
   // The read: the 10-year yield and the dollar only. Oil, gold and bitcoin are context.
   const y = rows[0], d = rows[2], four = [y.day, y.now, d.day, d.now], viaFutures = [y, d].filter(r => r.mode === 'future');
-  const state = four.some(v => v == null) ? 'unknown' : four.every(v => v > 0) ? 'headwind' : four.every(v => v < 0) ? 'tailwind' : 'mixed';
+  // A future that is not trading (daily break, weekend, holiday) gives no read: its last move is not a move now.
+  const state = viaFutures.some(r => !r.trading) || four.some(v => v == null) ? 'unknown' : four.every(v => v > 0) ? 'headwind' : four.every(v => v < 0) ? 'tailwind' : 'mixed';
   const words = [];
   if (state === 'headwind') words.push(`Headwind: the 10-year yield and the dollar are both up today and both rising over the last ${minutes} minutes.`);
   else if (state === 'tailwind') words.push(`Tailwind: the 10-year yield and the dollar are both down today and both falling over the last ${minutes} minutes.`);

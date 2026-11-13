@@ -169,8 +169,8 @@ test('reader: one quote request a tick for every symbol, history through the sam
   assert.equal(readQuotes(quoteReply).$VIX.t, now - 500);
   reader.add(client);
   await new Promise(r => setTimeout(r, 30));
-  // The 37 Sectors and Themes funds ride in the same request; SMH is already an anchor.
-  assert.deepEqual(calls[0], ['quotes', BREADTH_QUOTES.length + 36]);
+  // The 37 Sectors and Themes funds and the 7 mega-cap stocks ride in the same request; SMH is already an anchor.
+  assert.deepEqual(calls[0], ['quotes', BREADTH_QUOTES.length + 43]);
   assert.deepEqual(calls.filter(c => c[0] === 'daily').map(c => c[1]), ['SPY', 'QQQ']);
   const minuteSyms = calls.filter(c => c[0] === 'minute' && !c[1].startsWith('/')); assert.equal(minuteSyms.every(c => c[2] === 'false'), true, 'regular hours only');
   assert.deepEqual(calls.filter(c => c[0] === 'minute' && c[1].startsWith('/')), [['minute', '/CL', 'true'], ['minute', '/ES', 'true'], ['minute', '/NQ', 'true'], ['minute', '/RTY', 'true'], ['minute', '/YM', 'true']], 'the four futures: every hour counts (/CL is the Macro panel\'s first paced request)');
@@ -181,7 +181,7 @@ test('reader: one quote request a tick for every symbol, history through the sam
   assert.equal(s.fear.vixAgo, 17.5, 'the look-back is filled from history, with no 15-minute wait after a restart');
   assert.equal(s.fear.colour, 'green'); assert.equal(s.regime.daily.read, 'bullish');
   const before = calls.length; now += 1000; await reader.tick(); await new Promise(r => setTimeout(r, 10));
-  assert.deepEqual(calls.slice(before), [['quotes', BREADTH_QUOTES.length + 36]], 'a second later: the quote only, no history again');
+  assert.deepEqual(calls.slice(before), [['quotes', BREADTH_QUOTES.length + 43]], 'a second later: the quote only, no history again');
   connected = false; await reader.tick(); assert.equal(sent.at(-1).error, 'Schwab is not connected'); assert.equal(sent.at(-1).feedStale, true);
   reader.remove(client); assert.equal(reader.timer, null, 'no panel open: the reader stops asking Schwab');
 });

@@ -24,6 +24,7 @@ import { normaliseSignalSettings, signalOptions } from './signal-settings.mjs';
 import { BreadthReader } from './breadth.mjs';
 import { BREADTH_DEFAULTS, normaliseBreadthSettings } from '../../src/core/breadth.mjs';
 import { SECTOR_DEFAULTS, THEME_DEFAULTS, normaliseFunds } from '../../src/core/rotation.mjs';
+import { MEGA_DEFAULTS } from '../../src/core/megacaps.mjs';
 import { keyframeContext, marketSettings, writeKeyframe, keyframeExists, keyframeTimes, readKeyframe, readKeyframeRaw, readKeyframeHeader, removeKeyframe, identityFor, joinIdentities, enforceDerivedBudget, readDayManifest } from './keyframes.mjs';
 import { DayKeyframes, seedServes, isDayKeyframe } from './day-keyframes.mjs';
 import { derivedRoot, readSeekIndex, writeSeekIndex, readPieceIndex, writePieceIndex } from './seek-index.mjs';
@@ -866,9 +867,9 @@ export class DeskService {
         case 'breadth-watch': return reply({ ok: true, snapshot: this.breadth.add(client), defaults: BREADTH_DEFAULTS });
         case 'breadth-unwatch': this.breadth.remove(client); return reply({ ok: true });
         case 'breadth-settings': { // Kevin's rule numbers, changed from a panel; reset = back to his defaults
-          // The Sectors and Themes fund lists ride along: a list is kept unless a new one is sent; null puts the default list back.
+          // The Sectors, Themes and Mega-caps lists ride along: a list is kept unless a new one is sent; null puts the default list back.
           const cur = this.settings.breadth || {}, inp = m.settings && typeof m.settings === 'object' ? m.settings : {}, lists = {};
-          for (const [k, d] of [['sectors', SECTOR_DEFAULTS], ['themes', THEME_DEFAULTS]]) { const v = k in inp ? inp[k] : cur[k]; if (Array.isArray(v) && v.length) lists[k] = normaliseFunds(v, d); }
+          for (const [k, d] of [['sectors', SECTOR_DEFAULTS], ['themes', THEME_DEFAULTS], ['megacaps', MEGA_DEFAULTS]]) { const v = k in inp ? inp[k] : cur[k]; if (Array.isArray(v) && v.length) lists[k] = normaliseFunds(v, d); }
           this.settings.breadth = { ...(m.reset ? BREADTH_DEFAULTS : normaliseBreadthSettings({ ...cur, ...inp })), ...lists };
           await this.saveSettings(); this.breadth.publish();
           return reply({ ok: true, settings: this.settings.breadth });

@@ -32,7 +32,7 @@ test('the symbols: nine ride in the one quote request; a future is filed under t
   assert.deepEqual(macroContractOf('/CLZ26'), { root: 'CL', contract: 'CLZ6' }); assert.deepEqual(macroContractOf('/BTCX26'), { root: 'BTC', contract: 'BTCX6' }); assert.deepEqual(macroContractOf('/6EZ26'), { root: '6E', contract: '6EZ6' });
   assert.deepEqual(macroContractOf('/ZN'), { root: 'ZN', contract: null }); assert.equal(macroContractOf('/ESZ26'), null); assert.equal(macroContractOf('HYG'), null);
   const got = readQuotes({ '/ZNZ26': { quote: { lastPrice: 105.39, closePrice: 106.03, tradeTime: 5, quoteTime: 9 }, reference: { futureExpirationDate: 77 } }, $TNX: { quote: { lastPrice: 51.13, closePrice: 49.98, tradeTime: 5 } } });
-  assert.deepEqual(got['/ZN'], { last: 105.39, open: null, prevClose: 106.03, t: 9, contract: 'ZNZ6', expiry: 77 }); assert.equal(got.$TNX.t, 5, 'an index has a trade time only');
+  assert.deepEqual(got['/ZN'], { last: 105.39, open: null, prevClose: 106.03, t: 9, tradeT: 5, regularLast: null, contract: 'ZNZ6', expiry: 77 }); assert.equal(got.$TNX.t, 5, 'an index has a trade time only');
   assert.deepEqual([BREADTH_DEFAULTS.macroMinutes, BREADTH_DEFAULTS.creditHygPct, BREADTH_DEFAULTS.creditQqqPct], [15, 0.1, 0.1]);
   const s = normaliseBreadthSettings({ macroMinutes: 5, creditHygPct: '0.257', creditQqqPct: 0.3 }); assert.deepEqual([s.macroMinutes, s.creditHygPct, s.creditQqqPct], [5, 0.26, 0.3]);
   const bad = normaliseBreadthSettings({ macroMinutes: 99, creditHygPct: 0, creditQqqPct: 'x' }); assert.deepEqual([bad.macroMinutes, bad.creditHygPct, bad.creditQqqPct], [15, 0.1, 0.1]);
@@ -119,13 +119,16 @@ test('stock market closed: the yield and dollar rows read the note and euro futu
   assert.match(macroBoard(m).notes[0], /day-before's settlement/);
   // The other way round: the futures up and rising is a tailwind.
   const up = structuredClone(m); up.quotes['/ZN'].last = 106.5; up.quotes['/6E'].last = 1.12; assert.equal(macroBoard(up).read.state, 'tailwind');
+  // The 4:00 to 5:00 PM CT daily break: the futures' last move is not a move now, so there is no read (it said Mixed, 2026-11-12).
+  const brk = ct(12, 16, 30), paused = structuredClone(m); for (const k of Object.keys(paused.samples)) paused.samples[k] = paused.samples[k].map(x => ({ ...x, t: x.t - 90 * MIN })); for (const q of Object.values(paused.quotes)) q.t = brk - 31 * MIN;
+  const p = macroBoard({ ...paused, now: brk }); assert.deepEqual([row(p, 'yield10').day, row(p, 'yield10').now], [1, 1], 'the rows still show the last move'); assert.equal(p.read.state, 'unknown'); assert.match(p.words[0], /^No read: the note and euro futures are not trading now/);
   // Saturday: nothing trades. The last prices stay, tagged, never stale, and there is no read.
   const sat = ct(14, 12), w = macroBoard({ ...m, now: sat });
   assert.equal(w.read.state, 'unknown'); assert.match(w.words[0], /^No read: the note and euro futures are not trading now/); assert.deepEqual([row(w, 'oil').tag, row(w, 'oil').stale, row(w, 'oil').value], ['not trading now', false, 88.62]);
 });
 
 test('the reader: the nine quotes ride in the one request; the history rides the paced queue ahead of the funds, one request every 3 seconds', async () => {
-  let now = OPEN + 60 * MIN; const asked = { quotes: [], minute: [], daily: [] }, saved = { themes: [{ symbol: 'SMH', label: 'Semis' }], sectors: [{ symbol: 'XLK', label: 'Technology' }] };
+  let now = OPEN + 60 * MIN; const asked = { quotes: [], minute: [], daily: [] }, saved = { themes: [{ symbol: 'SMH', label: 'Semis' }], sectors: [{ symbol: 'XLK', label: 'Technology' }], megacaps: [{ symbol: 'XLK', label: 'the mega-caps list has its own test; here it repeats XLK' }] };
   const key = s => MACRO_ROOTS.includes(s.slice(1)) ? s + (s === '/BTC' ? 'X26' : 'Z26') : s;
   const api = {
     quotes: async list => { asked.quotes.push(list); return Object.fromEntries(list.filter(s => !['/ES', '/NQ', '/RTY', '/YM'].includes(s)).map(s => [key(s), { quote: { lastPrice: 101, closePrice: 100, openPrice: 100, tradeTime: now - 500, quoteTime: now - 500 } }])); },

@@ -26,7 +26,7 @@ test('Schwab keys a future by its front contract: filed under the name asked, wi
   assert.deepEqual(contractOf('/ESZ26'), { root: 'ES', contract: 'ESZ6' }); assert.deepEqual(contractOf('/RTYH27'), { root: 'RTY', contract: 'RTYH7' });
   assert.deepEqual(contractOf('/YM'), { root: 'YM', contract: null }); assert.equal(contractOf('/CLZ26'), null); assert.equal(contractOf('SPY'), null);
   const q = readQuotes(reply());
-  assert.deepEqual(q['/ES'], { last: 7608.75, open: 7608.75, prevClose: 7544.25, t: NOW - 500, contract: 'ESZ6', expiry: 1797570000000 });
+  assert.deepEqual(q['/ES'], { last: 7608.75, open: 7608.75, prevClose: 7544.25, t: NOW - 500, tradeT: NOW - 1000, regularLast: null, contract: 'ESZ6', expiry: 1797570000000 });
   assert.equal(q.QQQ.last, 683.44); assert.equal('/ESZ26' in q, false);
   assert.deepEqual(FUTURE_QUOTES, ['/ES', '/NQ', '/RTY', '/YM']); for (const s of FUTURE_QUOTES) assert.ok(BREADTH_QUOTES.includes(s), s + ' rides in the one quote request');
 });
@@ -174,7 +174,7 @@ test('reader: the futures ride in the one quote request; outside stock hours the
   assert.equal(f.settlement, 'pending'); assert.equal(sent.at(-1).state, 'closed'); assert.equal(sent.at(-1).settings.futuresMinutes, 15);
   assert.equal(calls.filter(c => c[0] === 'minute' && c[3] === lastBar - 5 * MIN).length, 2, 'NQ and ES at the close, once');
   const before = calls.length; now += 1000; await reader.tick(); await new Promise(r => setTimeout(r, 10));
-  assert.deepEqual(calls.slice(before), [['quotes', BREADTH_QUOTES.length + 36]], 'a second later: the quote only (the 36 Sectors and Themes funds that are not anchors ride in it)');
+  assert.deepEqual(calls.slice(before), [['quotes', BREADTH_QUOTES.length + 43]], 'a second later: the quote only (the 36 Sectors and Themes funds that are not anchors and the 7 mega-cap stocks ride in it)');
   // Schwab brings the new settlement in: the reader saw it change, so the change is measured from the right one.
   const fresh = reply(now + 1000); fresh['/ESZ26'].quote.closePrice = 7640; fresh['/NQZ26'].quote.closePrice = 28460; fresh['/RTYZ26'].quote.closePrice = 2850; fresh['/YMZ26'].quote.closePrice = 52600;
   api.quotes = async () => fresh; now += 1000; await reader.tick();
