@@ -28,7 +28,7 @@ Rewrite this page in place. Keep it under 700 words. Claude trims it at the end 
 
 - Prove the desk alongside building; no separate "prove first" phase.
 - Scanner parked (2026-11-13): thinkorswim's stays. Schwab's API has only top-10 lists and no filters ([findings](docs/SCHWAB_TRADER_API_REFERENCE.md#live-test-findings)). Float is free from Schwab (`marketCapFloat`, in shares).
-- Working habits (2026-11-10): one job per thread. For every change Claude says what changed, why, what it affects, and what was and was not checked.
+- Working habits (2026-11-10): one job per thread; every change reported with what was and was not checked.
 - Chart gamma levels (2026-11-11): NQ from QQQ, ES from SPY, always; NDX/SPX route off.
 - Themes (2026-11-12): one fund per theme; Kevin’s own stock baskets later, quantum first.
 - Mega-caps (2026-11-13): every stock counts once; a version weighted by index size is a later pass.
@@ -36,11 +36,11 @@ Rewrite this page in place. Keep it under 700 words. Claude trims it at the end 
 ## Next (each starts with a planning talk)
 
 1. **Watch panels.** In real-session trial. Unseen: Macro and Mega-caps on a weekend. Open: the exchange calendar ends 2028-01-02 (crypto futures 2027-01-03; 2027 times not yet re-read against CME's page); Nasdaq VOLD shows "bad data" (Schwab's up volume is junk; estimate undecided).
-2. **News, filings, halts and calendars.** Free sources. Filings and Halts panels built 2026-11-13; their first live week is the test (delays and Schwab's halt flag are logged). Next: headlines (Stock Trader Network and Stock Titan feeds first), then calendars. The DayTradingStrategies scanner and X stay in the browser; no site allows panel display.
+2. **News, filings, halts and calendars.** Free sources. Filings and Halts panels built 2026-11-13; their first live week is the test (delays and Schwab's halt flag are logged). Next: headlines (2026-11-13: one News panel; a sound only for press releases on his stocks), then calendars. The DayTradingStrategies scanner and X stay in the browser; no site allows panel display.
 3. **AI wingman.** Read-only.
 - Later: a card for the stock on the chart (float, volume against average, distance from the high); premarket high/low chart lines; Kevin's small desk tweaks; keep Rithmic's own error text in the desk log.
 
 ## Open questions (decide when that module comes up)
 
-- Real-time headlines: Alpaca's free stream untested (Kevin opens the account); paid about $37/mo (screen only) or $99/mo.
+- Real-time headlines: Alpaca's free stream, to test once Kevin opens the account; paid about $37/mo (screen only) or $99/mo.
 - Journal: how thinkorswim trades get in (CSV export, or Schwab account data with Kevin's OK).
