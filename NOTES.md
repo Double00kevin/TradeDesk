@@ -35,12 +35,12 @@ Rewrite this page in place. Keep it under 700 words. Claude trims it at the end 
 
 ## Next (each starts with a planning talk)
 
-1. **Watch panels** (nine; Mega-caps new). In real-session trial. Unseen: Macro and Mega-caps on a weekend. Open: the exchange calendar ends 2028-01-02 (crypto futures 2027-01-03; 2027 times not yet re-read against CME's page); Nasdaq VOLD shows "bad data" (Schwab's up volume is junk; estimate undecided).
-2. **News, filings, halts and calendars.** Free sources first.
+1. **Watch panels.** In real-session trial. Unseen: Macro and Mega-caps on a weekend. Open: the exchange calendar ends 2028-01-02 (crypto futures 2027-01-03; 2027 times not yet re-read against CME's page); Nasdaq VOLD shows "bad data" (Schwab's up volume is junk; estimate undecided).
+2. **News, filings, halts and calendars.** Free sources only. Order (Kevin left it to Claude): filings and halts, headlines, calendars. Stock Trader Network and Stock Titan have free feeds; the DayTradingStrategies scanner and X stay in the browser. No site allows panel display.
 3. **AI wingman.** Read-only.
 - Later: a card for the stock on the chart (float, volume against average, distance from the high); premarket high/low chart lines; Kevin's small desk tweaks; keep Rithmic's own error text in the desk log.
 
 ## Open questions (decide when that module comes up)
 
-- Real-time headlines: free option unverified; paid about $99/mo.
+- Real-time headlines: Alpaca's free stream untested (Kevin opens the account); paid about $37/mo (screen only) or $99/mo.
 - Journal: how thinkorswim trades get in (CSV export, or Schwab account data with Kevin's OK).
