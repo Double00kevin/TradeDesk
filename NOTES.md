@@ -36,9 +36,9 @@ Rewrite this page in place. Keep it under 700 words. Claude trims it at the end 
 ## Next (each starts with a planning talk)
 
 1. **Watch panels.** In real-session trial. Open: the exchange calendar ends 2028-01-02 (crypto futures 2027-01-03; 2027 times not yet re-read against CME's page); Nasdaq VOLD shows "bad data" (Schwab's up volume is junk; estimate undecided).
-2. **News, filings, halts and calendars.** Filings, Halts and News panels built 2026-11-13; first live week is the test (delays and Schwab's halt flag logged). News sounds only for press releases on Kevin's stocks; Benzinga's feed and FinancialJuice stay off until Kevin decides (terms unclear). Next: calendars. The DayTradingStrategies scanner and X stay in the browser; no site allows panel display.
+2. **News, filings, halts and calendars.** Filings, Halts and News panels built 2026-11-13; first live week is the test. News sounds only for press releases on Kevin's stocks; Benzinga's feed and FinancialJuice stay off (Kevin; terms unclear). Next: calendars. The DayTradingStrategies scanner and X stay in the browser; no site allows panel display.
 3. **AI wingman.** Read-only.
-- Later: a card for the stock on the chart (float, volume against average, distance from the high); premarket high/low chart lines; Kevin's small desk tweaks; keep Rithmic's own error text in the desk log.
+- Later: a card for the stock on the chart (float, volume against average, distance from the high); premarket high/low chart lines; event times marked on charts (Kevin, 2026-11-14: its own build, all futures and stocks); Kevin's small desk tweaks; keep Rithmic's own error text in the desk log.
 
 ## Open questions (decide when that module comes up)
 
