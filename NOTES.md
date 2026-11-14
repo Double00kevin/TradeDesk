@@ -38,7 +38,7 @@ Rewrite this page in place. Keep it under 700 words. Claude trims it at the end 
 1. **Watch panels.** In real-session trial. Open: the exchange calendar ends 2028-01-02 (crypto futures 2027-01-03; 2027 times not yet re-read against CME's page); Nasdaq VOLD shows "bad data" (Schwab's up volume is junk; estimate undecided).
 2. **News, filings, halts and calendars.** Filings, Halts and News panels built 2026-11-13; first live week is the test. News sounds only for press releases on Kevin's stocks; Benzinga's feed and FinancialJuice stay off. The DayTradingStrategies scanner and X stay in the browser; no site allows panel display.
 3. **AI wingman.** Read-only.
-- Later: a card for the stock on the chart (float, volume against average, distance from the high); premarket high/low chart lines; event times marked on charts (Kevin, 2026-11-14: its own build, all futures and stocks); Kevin's small desk tweaks.
+- Later: a card for the stock on the chart (float, volume against average, distance from the high); premarket high/low chart lines; event times marked on charts (Kevin, 2026-11-14: shelved, a nice-to-have; all futures and stocks when built); Kevin's small desk tweaks.
 
 ## Open questions (decide when that module comes up)
 
