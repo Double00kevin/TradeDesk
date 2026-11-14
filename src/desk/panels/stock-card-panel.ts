@@ -102,5 +102,7 @@ export function createStockCardPanel(ctx: DeskContext, state: any, doc: Document
   const offs = [subscribeCatalysts(ctx, s => { cat = s; paint(); }), subscribeNews(ctx, s => { news = s; paint(); }), subscribeCalendar(ctx, s => { cal = s; paint(); })];
   const win = doc.defaultView || window, timer = win.setInterval(paint, 5000);
   follow();
+  // The workspace names a new tab after the panel is built: name it for its stock once that is done.
+  win.setTimeout(() => title((symbol ? symbol + ' · ' : '') + 'Stock card'), 0);
   return { element: root, kind: 'stockcard', state: () => ({ ...state, marketId: binding.id, link: binding.link }), dispose: () => { win.clearInterval(timer); offCard(); for (const off of offs) off(); binding.dispose(); }, setMarket: binding.setMarket, retarget: binding.retarget };
 }
