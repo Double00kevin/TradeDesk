@@ -48,7 +48,24 @@ namespace TradeDesk.RithmicBridge {
         public Callbacks(OutputPump output) { Out = output; }
         static string Key(string exchange, string symbol) { return exchange + ":" + symbol; }
         bool Active(string exchange, string symbol) { lock (Gate) return Subs.ContainsKey(Key(exchange, symbol)); }
-        internal void Stop(string reason) { lock (Gate) { if (StopReason == null) StopReason = reason; } }
+        internal void Stop(string reason) { Stop(reason, null, null); }
+        // Why a stop happened, in Rithmic's own words (docs/LIVE_PROTOCOL.md "S"): the text and code of the SDK exception
+        // or alert that caused it ride on "S stopped". A stop that has none of its own (a login or feed-check timeout,
+        // market data not recovered) carries the last alert the SDK sent before it. November 13, 2026: fifteen minutes of
+        // "sdk-error" after a desk restart left nothing to read.
+        internal string StopText; internal long? StopCode; string lastAlert; long lastAlertCode;
+        internal void Stop(string reason, string text, long? code) { lock (Gate) { if (StopReason == null) { StopReason = reason; StopText = text; StopCode = code; } } }
+        internal static string Describe(AlertInfo x) { return x.AlertType + " " + x.ConnectionId + (string.IsNullOrEmpty(x.Message) ? "" : ": " + x.Message); }
+        internal void Stopped(string detail) {
+            string reason, text; long? code;
+            lock (Gate) {
+                reason = StopReason ?? "operator-stop"; text = StopText; code = StopCode;
+                if (text == null && code == null && lastAlert != null && reason != "operator-stop" && reason != "server-heartbeat-lost") { text = "last alert " + lastAlert; code = lastAlertCode; }
+            }
+            if (text == null && code == null) { Status("stopped", reason, detail); return; }
+            var line = new Line("S").Str("stopped").Str(reason).Str(detail).Str(AlertText.Clean(text, Redact));
+            Out.Control((code.HasValue ? line.Int(code.Value) : line.Null()).ToString());
+        }
         internal void Status(string state, string reason, string detail) { Out.Control(new Line("S").Str(state).Str(reason).Str(detail).ToString()); }
         // An SDK alert's own text and code ride with the status (docs/LIVE_PROTOCOL.md "S"): the text is cleaned and
         // bounded (AlertText.Clean) and the login name, if the SDK repeats it, is replaced; the code is AlertInfo.RpCode.
@@ -70,6 +87,7 @@ namespace TradeDesk.RithmicBridge {
         // ---- connection -------------------------------------------------------------------------
         public override void Alert(AlertInfo x) {
             bool md = x.ConnectionId == ConnectionId.MarketData, ih = x.ConnectionId == ConnectionId.History;
+            lock (Gate) { lastAlert = Describe(x); lastAlertCode = x.RpCode; }
             switch (x.AlertType) {
                 case AlertType.LoginComplete:
                     // "relogin" is written before the loop can see the re-login, so "resubscribed" always follows it.
@@ -88,9 +106,9 @@ namespace TradeDesk.RithmicBridge {
                     if (ih) { Ih = false; if (!stopping) Status("reconnecting", "disconnect", "history"); }
                     break; }
                 case AlertType.QuietHeartbeat: Status("degraded", "quiet-heartbeat", md ? "market-data" : ih ? "history" : "other", x); break;
-                case AlertType.ForcedLogout: Stop("forced-logout"); break;
-                case AlertType.LoginFailed: Stop("login-rejected"); break;
-                case AlertType.ShutdownSignal: Stop("shutdown-signal"); break;
+                case AlertType.ForcedLogout: Stop("forced-logout", Describe(x), x.RpCode); break;
+                case AlertType.LoginFailed: Stop("login-rejected", Describe(x), x.RpCode); break;
+                case AlertType.ShutdownSignal: Stop("shutdown-signal", Describe(x), x.RpCode); break;
                 case AlertType.ServiceError:
                     // An alert naming an instrument (the SDK fills Exchange and Symbol: an aborted or refused subscription, a
                     // failed book request) is that instrument's fact, not the connection's: reported as "SE" for the desk to
@@ -261,7 +279,7 @@ namespace TradeDesk.RithmicBridge {
     sealed class Admin : AdmCallbacks {
         readonly Callbacks c; internal Admin(Callbacks value) { c = value; }
         public override void Alert(AlertInfo x) {
-            if (x.AlertType == AlertType.LoginFailed || x.AlertType == AlertType.ForcedLogout || x.AlertType == AlertType.ShutdownSignal) c.Stop("administrative-error");
+            if (x.AlertType == AlertType.LoginFailed || x.AlertType == AlertType.ForcedLogout || x.AlertType == AlertType.ShutdownSignal) c.Stop("administrative-error", "admin " + Callbacks.Describe(x), x.RpCode);
         }
     }
 
@@ -325,7 +343,13 @@ namespace TradeDesk.RithmicBridge {
                     if (commands.TryTake(out command, 50)) Execute(engine, c, command, aggregated);
                 }
             } catch (Exception e) {
-                c.Stop(e is OperationCanceledException && e.Message.Length > 0 && e.Message.Length < 40 ? e.Message : "sdk-error");
+                // The bridge's own timeouts are named; anything else is the SDK's: its exception text and R|API error code
+                // go with the stop. The password is never written, even if the SDK were to repeat it.
+                bool named = e is OperationCanceledException && e.Message.Length > 0 && e.Message.Length < 40;
+                var om = e as com.omnesys.omne.om.OMException;
+                string text = named ? null : e.GetType().Name + ": " + e.Message;
+                if (text != null && !string.IsNullOrEmpty(password) && password.Length >= 2) text = text.Replace(password, "<hidden>");
+                c.Stop(named ? e.Message : "sdk-error", text, om != null ? (long?)om.OMgetLastError() : null);
             } finally {
                 user = null; password = null;
                 if (engine != null) {
@@ -337,7 +361,7 @@ namespace TradeDesk.RithmicBridge {
                     try { engine.logout(); } catch { cleanup = false; }
                     try { engine.shutdown(); } catch { cleanup = false; }
                 }
-                c.Status("stopped", c.StopReason ?? "operator-stop", cleanup ? "cleanup-returned" : "cleanup-incomplete");
+                c.Stopped(cleanup ? "cleanup-returned" : "cleanup-incomplete");
                 output.Drain(5000);
             }
             string reason = c.StopReason ?? "operator-stop";

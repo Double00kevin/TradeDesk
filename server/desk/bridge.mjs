@@ -25,7 +25,7 @@ export class BridgeProcess {
   onLine(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
   emit(line) { for (const fn of this.listeners) fn(line); }
   /** Emit the supervisor's own status; `exit` is the bridge process's exit code when this status follows an exit (S field 6). */
-  status(state, reason, detail = null, exit = undefined) { this.state = state; this.reason = reason; this.emit(exit === undefined ? ['S', state, reason, detail] : ['S', state, reason, detail, null, null, exit]); }
+  status(state, reason, detail = null, exit = undefined, message = null, code = null) { this.state = state; this.reason = reason; this.emit(exit === undefined ? ['S', state, reason, detail] : ['S', state, reason, detail, message, code, exit]); }
   /** Check that the bridge has been built and its SDK is present. */
   async ready() {
     if (this.options.ready) return this.options.ready();
@@ -72,7 +72,7 @@ export class BridgeProcess {
         try { line = JSON.parse(text); } catch { this.badLines++; continue; }
         if (!Array.isArray(line) || typeof line[0] !== 'string') { this.badLines++; continue; }
         this.lines++;
-        if (line[0] === 'S') { this.state = line[1]; this.reason = line[2]; if (line[1] === 'connected') this.restarts = 0; child.report = { state: line[1], reason: line[2], detail: line[3] ?? null }; } // the child's own last status (stop outcome)
+        if (line[0] === 'S') { this.state = line[1]; this.reason = line[2]; if (line[1] === 'connected') this.restarts = 0; child.report = { state: line[1], reason: line[2], detail: line[3] ?? null, message: line[4] ?? null, code: line[5] ?? null }; } // the child's own last status (stop outcome, with the SDK's own text and code when it gave any)
         this.emit(line);
       }
       pending = pending.slice(start);
@@ -101,16 +101,19 @@ export class BridgeProcess {
     // names it when the bridge reported no stop. See docs/LIVE_PROTOCOL.md#bridge-supervision.
     const said = child.report?.state === 'stopped' && typeof child.report.reason === 'string' ? child.report.reason : null;
     const reason = said || EXIT[code] || 'exit-' + code;
+    // Rithmic's own words for that stop (Worker.cs Stopped) stay on the status that follows the exit, so the log line,
+    // the source chip and the connection dialog show why, not only "R|API error".
+    const message = said ? child.report.message : null, sdkCode = said ? child.report.code : null;
     // Hub heartbeat lost (the hub's event loop did not write {op:'hb'} for 20 s): a lost connection, restarted like exit 10
     // while the source is still wanted. An operator stop (Disconnect, desk stop) has wanted = false and stays stopped.
     const heartbeatLost = code === 0 && said === 'server-heartbeat-lost';
     if (this.wanted && (code === 10 || heartbeatLost)) {
       const delays = this.options.restartDelays, delay = delays[Math.min(this.restarts, delays.length - 1)]; this.restarts++;
-      this.status('reconnecting', reason, 'restart in ' + delay / 1000 + 's', code);
+      this.status('reconnecting', reason, 'restart in ' + delay / 1000 + 's', code, message, sdkCode);
       this.restartTimer = setTimeout(() => { if (this.wanted) void this.start(); }, delay);
     } else {
       this.wanted = false;
-      this.status(code === 0 ? 'stopped' : 'error', reason, null, code);
+      this.status(code === 0 ? 'stopped' : 'error', reason, null, code, message, sdkCode);
     }
   }
   /**

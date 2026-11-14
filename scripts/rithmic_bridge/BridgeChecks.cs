@@ -98,6 +98,23 @@ namespace TradeDesk.RithmicBridge {
             Check(lines.Count == 2 && (string)lines[0][0] == "S" && (string)lines[0][1] == "degraded" && (string)lines[0][2] == "service-error" && (string)lines[0][3] == "market-data"
                 && (string)lines[0][4] == "<user>: market depth not permitted" && Convert.ToInt64(lines[0][5]) == 13, "service-error status carries the alert's text (cleaned, name replaced) and code");
             Check((string)lines[1][2] == "quiet-heartbeat" && (string)lines[1][3] == "history" && lines[1][4] == null && Convert.ToInt64(lines[1][5]) == 0, "quiet-heartbeat status: no text is null, code 0");
+            // ---- a stop carries Rithmic's own words (docs/LIVE_PROTOCOL.md "S"; November 13: "sdk-error" with nothing to read)
+            lines = Run(delegate(Callbacks c) { c.Redact = "kevin01"; c.Stop("sdk-error", "OMException: login refused for\nKEVIN01", 6); c.Stop("login-timeout"); c.Stopped("cleanup-returned"); }, false);
+            Check(lines.Count == 1 && (string)lines[0][1] == "stopped" && (string)lines[0][2] == "sdk-error" && (string)lines[0][3] == "cleanup-returned" && (string)lines[0][4] == "OMException: login refused for <user>" && Convert.ToInt64(lines[0][5]) == 6, "stop: an SDK exception's text (cleaned, name replaced) and code ride on S stopped; the first stop wins");
+            lines = Run(delegate(Callbacks c) { c.Stop("sdk-error", "InvalidOperationException: engine not ready", null); c.Stopped("cleanup-incomplete"); }, false);
+            Check(lines.Count == 1 && lines[0].Length == 6 && (string)lines[0][4] == "InvalidOperationException: engine not ready" && lines[0][5] == null, "stop: text without an R|API code has a null code");
+            lines = Run(delegate(Callbacks c) {
+                var f = new AlertInfo(); f.AlertType = AlertType.LoginFailed; f.ConnectionId = ConnectionId.MarketData; f.Message = "too many sessions"; f.RpCode = 13; c.Alert(f); c.Stopped("cleanup-returned");
+            }, false);
+            Check(lines.Count == 1 && (string)lines[0][2] == "login-rejected" && (string)lines[0][4] == "LoginFailed MarketData: too many sessions" && Convert.ToInt64(lines[0][5]) == 13, "stop: a login the SDK refused carries the alert's type, connection, text and code");
+            lines = Run(delegate(Callbacks c) {
+                var b = new AlertInfo(); b.AlertType = AlertType.ConnectionBroken; b.ConnectionId = ConnectionId.History; b.Message = "connection reset"; b.RpCode = 11; c.Alert(b); c.Stop("login-timeout"); c.Stopped("cleanup-returned");
+            }, false);
+            Check((string)lines[lines.Count - 1][2] == "login-timeout" && (string)lines[lines.Count - 1][4] == "last alert ConnectionBroken History: connection reset" && Convert.ToInt64(lines[lines.Count - 1][5]) == 11, "stop: a timeout carries the last alert the SDK sent before it");
+            lines = Run(delegate(Callbacks c) {
+                var b = new AlertInfo(); b.AlertType = AlertType.LoginComplete; b.ConnectionId = ConnectionId.MarketData; c.Alert(b); c.Stop("operator-stop"); c.Stopped("cleanup-returned");
+            }, false);
+            Check(lines.Count == 1 && lines[0].Length == 4 && (string)lines[0][2] == "operator-stop", "stop: a stop the desk asked for carries no alert text");
             // ---- a service error naming an instrument is that instrument's (SE), not the source state (docs/LIVE_PROTOCOL.md "SE"; October 25: COMEX:HGZ6)
             lines = Run(delegate(Callbacks c) {
                 c.Redact = "kevin01";

@@ -187,3 +187,23 @@ test('a live source stopping does not touch replay markets recorded from that so
     assert.equal(replay.book.state, 'ready'); assert.equal(replay.subscription.state, 'none');
   } finally { await rm(runtime, { recursive: true, force: true }); }
 });
+
+// ---- 2026-11-14: Rithmic's own words for a stop reach the log, the chip and the dialog -----------------
+
+test('a bridge that stops on an SDK error: its own text and code stay on the status after the exit, and are logged', async () => {
+  const f = await fixture(async () => true), logged = [], log = console.log;
+  try {
+    const lines = []; f.bridge.onLine(l => { if (l[0] === 'S') lines.push(l); });
+    f.bridge.options.restartDelays = [60000];
+    await f.bridge.start(); const child = f.children[0];
+    console.log = (...a) => logged.push(a.join(' '));
+    child.stdout.emit('data', JSON.stringify(['S', 'stopped', 'sdk-error', 'cleanup-returned', 'OMException: login refused', 6]) + '\n');
+    child.emit('exit', 10); child.emit('close', 10);
+    console.log = log;
+    assert.deepEqual(lines.at(-1), ['S', 'reconnecting', 'sdk-error', 'restart in 60s', 'OMException: login refused', 6, 10]);
+    const status = f.desk.sourceStatus.rithmic;
+    assert.deepEqual([status.state, status.reason, status.message, status.code, status.exit], ['reconnecting', 'sdk-error', 'OMException: login refused', 6, 10]);
+    assert.ok(logged.includes('[desk] rithmic stopped \u2014 R|API error (reason sdk-error, cleanup-returned): "OMException: login refused" (rp 6)'), logged.join(' | '));
+    assert.ok(logged.includes('[desk] rithmic reconnecting \u2014 R|API error \u2014 restarting (reason sdk-error, exit code 10, restart in 60s): "OMException: login refused" (rp 6)'), logged.join(' | '));
+  } finally { console.log = log; await f.desk.stop(); await f.cleanup(); }
+});

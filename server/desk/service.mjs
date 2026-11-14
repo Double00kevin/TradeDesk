@@ -128,11 +128,13 @@ const DEFAULT_SETTINGS = {
 /** History rows for a replay chart: only bars that both start and end at or before the replay's first event (row[4] start µs, row[5] end µs). */
 /**
  * The server.log line for a source stop, error, exit or restart:
- * `[desk] rithmic stopped — hub heartbeat lost (reason server-heartbeat-lost, exit code 0)`.
+ * `[desk] rithmic stopped — hub heartbeat lost (reason server-heartbeat-lost, exit code 0)`. When the source gave its own
+ * text or code for the stop (the Rithmic bridge: an SDK exception or alert), they follow: `…: "text" (rp 6)`.
  */
 export function sourceStopLine(name, s) {
   const notes = ['reason ' + s.reason, s.exit !== undefined ? (s.exit === null ? 'no exit code' : 'exit code ' + s.exit) : null, s.detail || null].filter(Boolean);
-  return '[desk] ' + name + ' ' + s.state + ' — ' + stopCauseText(s.reason, name) + (s.state === 'reconnecting' ? ' — restarting' : '') + ' (' + notes.join(', ') + ')';
+  const alert = sourceAlertText(s, name);
+  return '[desk] ' + name + ' ' + s.state + ' — ' + stopCauseText(s.reason, name) + (s.state === 'reconnecting' ? ' — restarting' : '') + ' (' + notes.join(', ') + ')' + (alert ? ': ' + alert : '');
 }
 export function clampReplayBars(rows, firstUs) { return (rows || []).filter(r => r[4] < firstUs && !(r[5] > firstUs)); }
 const REPLAY_KEY = /^[A-Z0-9]{2,10}:[A-Za-z0-9 ._/-]{1,40}$/;
@@ -583,11 +585,11 @@ export class DeskService {
     // Field 6: the bridge process's exit code, on the supervisor's own status after an exit (bridge.mjs).
     const [, state, reason, detail, message = null, code = null] = line, exit = line.length > 6 ? line[6] : undefined, before = this.sourceStatus[name];
     this.sourceStatus[name] = { ...before, state, reason, detail, message, code, exit, since: Date.now() };
-    if ((message != null || code != null) && (before?.message !== message || before?.code !== code || before?.reason !== reason))
+    // Every stop, error, exit or restart of a source: one server.log line with its cause, reason id and exit code, and the
+    // source's own text and code when it gave any (docs/LIVE_PROTOCOL.md#bridge-supervision).
+    if (['stopped', 'error', 'unavailable'].includes(state) || exit !== undefined) { if (!(before?.state === state && before?.reason === reason && before?.detail === detail && before?.exit === exit && before?.message === message && before?.code === code)) console.log(sourceStopLine(name, this.sourceStatus[name])); } // a repeat of the same status is not logged again
+    else if ((message != null || code != null) && (before?.message !== message || before?.code !== code || before?.reason !== reason))
       console.log('[desk] ' + name + ' ' + state + ' — ' + reason + (detail ? ' (' + detail + ')' : '') + ': ' + sourceAlertText({ message, code }, name));
-    // Every stop, error, exit or restart of a source: one server.log line with its cause, reason id and exit code
-    // (docs/LIVE_PROTOCOL.md#bridge-supervision).
-    else if ((['stopped', 'error', 'unavailable'].includes(state) || exit !== undefined) && !(before?.state === state && before?.reason === reason && before?.detail === detail && before?.exit === exit)) console.log(sourceStopLine(name, this.sourceStatus[name])); // a repeat of the same status is not logged again
     // The bridge's own connection recovery inside one process (Worker.cs Alert / Run): one line per step, so a re-login
     // that was not followed by "resubscribed" can be seen afterwards (November 2026: none of these were logged).
     else if (exit === undefined && RECOVERY_REASONS.has(reason) && !(before?.state === state && before?.reason === reason && before?.detail === detail)) console.log('[desk] ' + name + ' ' + sourceStatusText(this.sourceStatus[name], name));
