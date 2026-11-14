@@ -29,6 +29,7 @@ import { createPrepPanel } from './panels/prep-panel';
 import { createReviewPanel } from './panels/review-panel';
 import { createRegimePanel, createAnchorsPanel, createInternalsPanel, createFearPanel, createFuturesPanel, createSectorsPanel, createThemesPanel, createMacroPanel, createMegacapsPanel } from './panels/breadth-panels';
 import { createFilingsPanel, createHaltsPanel, createNewsPanel, createCalendarPanel } from './panels/catalyst-panels';
+import { createStockCardPanel } from './panels/stock-card-panel';
 import { PanelHost, accessibleSource, STALL_MS } from './panel-host';
 import { setHidden } from './frame';
 import { studyModulesReport } from './tool-studies';
@@ -44,6 +45,7 @@ export const PANEL_KINDS: Record<string, { label: string; tab?: string; create: 
   mbo: { label: 'Order book (MBO)', create: createMboPanel },
   watchlist: { label: 'Watchlist', create: createWatchlistPanel },
   stats: { label: 'Session stats', create: createStatsPanel },
+  stockcard: { label: 'Stock card (float, pace, distance from the high, your momo rules)', tab: 'Stock card', create: createStockCardPanel },
   replay: { label: 'Replay', create: createReplayPanel },
   alerts: { label: 'Alerts', create: createAlertsPanel },
   signals: { label: 'Order-flow signals', create: createSignalsPanel },

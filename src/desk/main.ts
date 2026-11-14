@@ -131,7 +131,7 @@ function newMenu(anchor: HTMLElement) {
     { label: 'Footprint chart', action: () => workspace.open('chart', { preset: 'footprint' }) },
     { label: 'Heatmap chart (liquidity + big trades)', action: () => workspace.open('chart', { preset: 'heatmap' }) },
     { separator: true },
-    ...(['dom', 'tape', 'mbo', 'stats', 'watchlist', 'correlation', 'signals', 'gamma', 'alerts', 'backtest', 'composite', 'journal', 'replay', 'sessions'] as const).map(k => ({ label: PANEL_KINDS[k].label, action: () => workspace.open(k, {}) })),
+    ...(['dom', 'tape', 'mbo', 'stats', 'stockcard', 'watchlist', 'correlation', 'signals', 'gamma', 'alerts', 'backtest', 'composite', 'journal', 'replay', 'sessions'] as const).map(k => ({ label: PANEL_KINDS[k].label, action: () => workspace.open(k, {}) })),
     { label: PANEL_KINDS.prep.label, action: () => workspace.open('prep', {}) },
     { label: PANEL_KINDS.review.label, action: () => workspace.open('review', {}) },
     { separator: true },

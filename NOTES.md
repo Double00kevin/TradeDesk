@@ -8,7 +8,7 @@ Rewrite this page in place. Keep it under 700 words. Claude trims it at the end 
 - **The desk runs live.** Rithmic and Schwab both connect. Not yet proven for daily use: a full session without trouble, live-data correctness, recovery after a restart, and the Schwab book merge.
 - **Rithmic re-login (2026-11-14).** After a drop the desk re-asks for books still "rebuilding". Unproven live: `server.log` should show "asked again for", then "order books ready 13/13"; else Disconnect → Connect.
 - **Kevin's chores** (Claude reminds him, never does them): Schwab login every 7 days (`TradeDesk.cmd schwab-login`); R|Trader Pro running and logged in with Allow Plug-ins. Auto-start is off; Kevin starts the desk.
-- **Built:** charts, 14 drawing tools, studies, footprint, DOM, heatmap, MBO, tape, TPO, GEX levels, watchlist, correlation, replay and recording, alerts, backtest, journal, nine watch panels, and Filings, Halts, News and Calendar panels.
+- **Built:** charts, 14 drawing tools, studies, footprint, DOM, heatmap, MBO, tape, TPO, GEX levels, watchlist, correlation, replay and recording, alerts, backtest, journal, nine watch panels, Filings, Halts, News and Calendar panels, and the Stock card.
 - **Code map.** The desk is `desk.html`, `src/desk/`, `src/core/`, `server/desk/`, `scripts/desk/` and the Rithmic connector in `scripts/rithmic_bridge/`. The files directly in `src/` and the pages `index.html`, `workspace*.html`, `proof*.html` are the **older pre-desk app**: never put desk features there. `server/hub.mjs` hosts both.
 - **Left in place on purpose (Kevin):** the pre-desk app (26 test files and the shared server depend on it), the early Rithmic test folders, the benchmark scripts.
 - **Old wording in feature docs** ("acceptance", rows like F08.06) is history; rules are in [CLAUDE.md](CLAUDE.md).
@@ -28,7 +28,7 @@ Rewrite this page in place. Keep it under 700 words. Claude trims it at the end 
 
 - Prove the desk alongside building; no separate "prove first" phase.
 - Scanner parked (2026-11-13): thinkorswim's stays. Schwab has only top-10 lists ([findings](docs/SCHWAB_TRADER_API_REFERENCE.md#live-test-findings)).
-- Stock card (2026-11-14). Float; pace RVOL (20 sessions) beside volume ÷ the 3-month average; distance from today's and the 52-week high. Green pass per momo rule, a miss stays grey. Premarket: volume, pace, gap, premarket high. After the close: day and after-hours change apart. Lines: halt, filing, headline, next earnings. No short interest (Schwab sends 0). Futures: "stocks only". Check live first: whether Schwab's day high includes premarket, and its closing volume after-hours.
+- Stock card (2026-11-14). Float; pace RVOL (20 sessions) beside volume ÷ the 3-month average; distance from today's and the 52-week high. Green pass per momo rule, a miss stays grey. Premarket: volume, pace, gap, premarket high. After the close: day and after-hours change apart. Lines: halt, filing, headline, next earnings. No short interest (Schwab sends 0). Futures: "stocks only". Highs, pace and dollar volume come from Schwab's minute bars.
 - Working habits (2026-11-10): one job per thread; every change reported with what was and was not checked. 2026-11-14: one build per conversation; Claude leads, helper agents do bounded pieces.
 - Chart gamma levels (2026-11-11): NQ from QQQ, ES from SPY, always; NDX/SPX route off.
 - Themes (2026-11-12): one fund per theme; Kevin’s own stock baskets later, quantum first.
@@ -38,7 +38,7 @@ Rewrite this page in place. Keep it under 700 words. Claude trims it at the end 
 
 1. **Watch panels.** In real-session trial. Open: the exchange calendar ends 2028-01-02 (crypto futures 2027-01-03; 2027 times not yet re-read against CME's page); Nasdaq VOLD shows "bad data" (Schwab's up volume is junk; estimate undecided).
 2. **News, filings, halts and calendars.** Built; first live week from 2026-11-16. News sounds only for press releases on Kevin's stocks; Benzinga's feed and FinancialJuice stay off. The DayTradingStrategies scanner and X stay in the browser.
-3. **Stock card.** On Kevin's go.
+3. **Stock card.** Built 2026-11-14; untested live.
 4. **AI wingman.** Read-only.
 - Later: premarket high/low chart lines; event times on charts (shelved 2026-11-14; all futures and stocks when built); Kevin's small desk tweaks.
 

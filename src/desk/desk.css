@@ -330,6 +330,19 @@ td.row-actions .icon-button { padding: 0 3px; }
 .cat-kind.yellow { color: var(--warn); border-color: var(--warn); }
 .cat-kind.green { color: var(--accent); border-color: var(--accent); }
 .breadth-old .breadth-body { opacity: 0.55; }
+.card-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.card-head b { font-size: 14px; }
+.card-price { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+.card-last { font-size: 20px; font-weight: 600; }
+.card-ext { margin-left: 6px; }
+.card-ext .breadth-tag { margin-left: 0; }
+.card-table td { vertical-align: baseline; }
+.card-table td.card-value { font-weight: 600; }
+.card-table td.card-detail { white-space: normal; color: var(--textDim); width: 100%; }
+.card-lines { margin-top: 6px; border-top: 1px solid var(--panelBorder); }
+.card-lines td { padding-top: 3px; }
+.card-link { cursor: pointer; color: var(--text); }
+.card-link:hover { text-decoration: underline; }
 .breadth-wait { padding: 12px 4px; }
 .breadth-table { border-collapse: collapse; width: 100%; }
 .breadth-table th { text-align: left; font-weight: 400; color: var(--textDim); padding: 2px 8px 2px 0; white-space: nowrap; }
