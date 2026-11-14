@@ -171,7 +171,7 @@ test('the 60 s check: a newer market-data outage drops the pending count (it wou
   assert.equal(desk.recoveryChecks.size, 1, 'a history-only outage leaves it');
 });
 
-// November 14, 2026: the recordings of November 7 and 11 show the bridge's order-book request unanswered for the markets it
+// November 14, 2026: the recordings of November 5–11 show the bridge's order-book request unanswered for the markets it
 // re-subscribed too soon after the re-login (ES on November 11, "rebuilding" from 08:40 to the 16:11 CT restart). The hub now
 // asks again, a bounded number of times, for the books that are still not ready (DeskService.askBooksAgain).
 const outage = b => { b.say(['S', 'reconnecting', 'disconnect', 'market-data']); b.say(['S', 'connected', 'relogin', 'market-data']); b.say(['S', 'connected', 'resubscribed', 'books-rebuilding']); };
@@ -224,4 +224,17 @@ test('nothing is asked again after a newer outage, once the bridge process has e
   b.emit('exit', 10); // the process is gone: its markets are subscribed again by the next one
   for (let i = 0; i < 6; i++) await tick();
   assert.deepEqual(rebuilds(b), [], 'none once the bridge process has ended');
+});
+
+test('a market whose order-book snapshot is already arriving is not asked again (a second snapshot could interleave with it)', async t => {
+  const { es, sf, b, logged } = await deskWithBridge(t, [40]);
+  b.sent.length = 0; outage(b);
+  // 6S: the snapshot's entries arrive but not yet its end (November 5: up to three minutes); ES: live orders only.
+  b.say(QI('CME:6SZ6', T0 + 2)); b.say(D('CME:6SZ6', 'I', 5, T0 + 2, 'I'));
+  b.say(QI('CME:ESZ6', T0 + 2)); b.say(D('CME:ESZ6', 'N', 6, T0 + 3, 'U'));
+  for (let i = 0; i < 8; i++) await tick();
+  assert.deepEqual(rebuilds(b), ['rebuild:ESZ6']);
+  assert.deepEqual(askedLines(logged), ['[desk] rithmic 0 s after resubscribed: asked again for CME:ESZ6 (order book)']);
+  b.say(DE('CME:6SZ6')); await tick();
+  assert.deepEqual([books(es), books(sf)], ['ready/rebuilding', 'ready/ready']);
 });

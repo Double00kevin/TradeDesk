@@ -655,11 +655,13 @@ export class DeskService {
   /**
    * RECOVERY_RETRY_MS after "resubscribed": every live market of the source whose price book or order book is still not ready
    * is asked for again (the bridge's `rebuild`: a snapshot request only, nothing is un-subscribed), with one server.log line
-   * naming them. The recorded re-logins of November 7 and 11, 2026 (ES, NQ, 6S, ESH7, 6E, M2K read line by line): the bridge's
-   * order-book request went unanswered for each market it re-subscribed before the SDK's own recovery snapshot for that
-   * market had come back (no error, no rebuild end), and was answered for each market it reached after — so the book stayed
-   * "rebuilding" until Disconnect → Connect (ES for 7.5 hours on November 11). Whether a later request is answered in the
-   * same process is not yet seen live: the "asked again" line followed by the 60 s line is that evidence. Bounded: one request per waiting market per step, none once the books are ready, the bridge
+   * naming them. Every recorded re-login, November 5–11, 2026 (12 episodes, 13 markets each): the bridge's order-book request
+   * went unanswered for all 59 markets it re-subscribed before the SDK's own recovery snapshot for that market had come back
+   * (no error, no rebuild end), and was answered for all 32 it reached after — so the book stayed "rebuilding" until
+   * Disconnect → Connect (ES for 7.5 hours on November 11). Whether a later request is answered in the same process is not
+   * yet seen live: the "asked again" line followed by the 60 s line is that evidence.
+   * A market whose order-book snapshot is already arriving is left alone (the `rebuild` command asks for both books, and a
+   * second snapshot could interleave with the first): every answered request began within 0.8 s, some took minutes to end. Bounded: one request per waiting market per step, none once the books are ready, the bridge
    * process has ended, a newer outage began or the desk is stopping.
    */
   askBooksAgain(name, ms) {
@@ -668,6 +670,7 @@ export class DeskService {
     const asked = [];
     for (const m of this.markets.values()) {
       if (m.source !== name || !m.subscribed || String(m.id).startsWith('replay-')) continue;
+      if (m.mbo.state === 'rebuilding' && m.mbo.imageIds.size) continue; // its order-book snapshot is arriving
       const price = m.depth && m.book.state !== 'ready' && m.bookRefused == null; // a refused price book is not asked for again
       const orders = !status.aggregated && m.wantMbo && m.mbo.state !== 'ready';
       if (!price && !orders) continue;
