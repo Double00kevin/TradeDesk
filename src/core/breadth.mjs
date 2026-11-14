@@ -123,7 +123,7 @@ export function cumulativeTick(bars, fromMs) {
 
 /**
  * Everything the four panels show, from what the reader holds:
- *   quotes   { symbol: { last, open, prevClose, t } }   t = the quote's own time (ms)
+ *   quotes   { symbol: { last, open, prevClose, t, regularLast } }   t = the quote's own time (ms); regularLast = Schwab's regular-hours close
  *   minute   { symbol: bars of the newest regular-hours session }   (the anchors and $TICK)
  *   daily    { SPY, QQQ: completed daily bars, oldest first }
  *   samples  { vix, adN, adQ: [{ t, v }] }   the rolling history behind the look-back checks
@@ -141,10 +141,12 @@ export function breadthSnapshot({ now, state, quotes = {}, minute = {}, daily = 
   // The session the minute bars belong to. In market hours, bars left over from an earlier day are not today's session.
   const session = sym => { const bars = minute[sym] || []; const open = bars[0]?.datetime ?? null; return open && !(state === 'open' && nyDay(open) !== nyDay(now)) ? { bars, open } : { bars: [], open: null }; };
   const spy = session('SPY'), asOf = state === 'open' ? now : Infinity;
-  // Outside regular hours a price is the session's closing price (its last regular-hours minute), never an after-hours or
-  // premarket trade: the panels then show the picture as of the close, unchanged until the next 8:30 CT open (Kevin, 2026-11-11).
+  // Outside regular hours a price is the session's closing price, never an after-hours or premarket trade: the panels then
+  // show the picture as of the close, unchanged until the next 8:30 CT open (Kevin, 2026-11-11). The close is Schwab's
+  // regular-hours close (the closing print, which the last minute bar does not hold), or the last regular-hours minute when
+  // Schwab gives none or gives one more than 1% away from it: the same rule as Sectors, Themes and Mega-caps.
   const closed = state !== 'open', sessionDay = spy.open ? nyDay(spy.open) : nyDay(now);
-  const price = sym => { const b = closed ? session(sym).bars.at(-1) : null; return b ? { value: b.close, time: b.datetime + 60e3, bad: false, stale: false } : cell(sym); };
+  const price = sym => { const b = closed ? session(sym).bars.at(-1) : null, r = quotes[sym]?.regularLast; return b ? { value: usable(r) && Math.abs(r / b.close - 1) < 0.01 ? r : b.close, time: b.datetime + 60e3, bad: false, stale: false } : cell(sym); };
 
   const anchors = ANCHORS.map(sym => { const c = price(sym), ses = session(sym), vwap = sessionVwap(ses.bars); return { symbol: sym, last: c.value, vwap, above: c.value != null && vwap != null ? c.value > vwap : null, time: c.time, stale: c.stale }; });
   const anchorReads = anchorsRead(Object.fromEntries(anchors.map(a => [a.symbol, a.above])), s);

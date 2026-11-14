@@ -156,6 +156,20 @@ test('outside regular hours the price is the session close, not an after-hours o
   s = breadthSnapshot(fullInput(OPEN + 60 * MIN)); assert.equal(s.closedAsOf, null); assert.equal(s.anchors.rows[0].last, 105);
 });
 
+test('outside regular hours Anchors and Regime show the official Schwab close, not the last minute before the bell', () => {
+  const after = fullInput(OPEN + 8 * 3600e3, 'closed');
+  for (const sym of ANCHORS) after.minute[sym] = [...flat(389, 100), bar(389, 100.5)];
+  after.quotes.SPY = { ...after.quotes.SPY, last: 99, regularLast: 100.62 }; after.quotes.QQQ = { ...after.quotes.QQQ, regularLast: 99.97 }; after.quotes.IWM = { ...after.quotes.IWM, regularLast: 80 };
+  let s = breadthSnapshot(after);
+  assert.deepEqual([s.anchors.rows[0].last, s.anchors.rows[0].above, s.anchors.rows[0].time], [100.62, true, OPEN + 390 * MIN]);
+  assert.deepEqual([s.regime.daily.parts[0].last, s.regime.intraday.parts[0].last], [100.62, 100.62]);
+  assert.deepEqual([s.anchors.rows[1].last, s.anchors.rows[1].above], [99.97, false], 'the closing print decides above or below VWAP');
+  assert.equal(s.anchors.rows[2].last, 100.5, 'a regular close more than 1% from the last minute is not trusted');
+  assert.equal(s.anchors.rows[3].last, 100.5, 'no regular close from Schwab: the last minute');
+  const live = fullInput(OPEN + 60 * MIN); live.quotes.SPY = { ...live.quotes.SPY, regularLast: 100.62 };
+  assert.equal(breadthSnapshot(live).anchors.rows[0].last, 105, 'in regular hours: the live price');
+});
+
 test('reader: one quote request a tick for every symbol, history through the same api, a snapshot to each open panel', async () => {
   let now = OPEN + 60 * MIN; const calls = [];
   const quoteReply = Object.fromEntries(BREADTH_QUOTES.map(s => [s, { quote: { lastPrice: s === '$VIX' ? 17 : 105, openPrice: 18, closePrice: 104, tradeTime: now - 1000, quoteTime: now - 500 } }]));
