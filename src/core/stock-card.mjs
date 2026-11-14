@@ -168,7 +168,8 @@ export function sharesText(v) {
   if (!shown(v)) return '—';
   return v >= 1e9 ? (v / 1e9).toFixed(2) + 'B' : v >= 1e6 ? (v / 1e6).toFixed(v < 1e7 ? 2 : 1) + 'M' : v >= 1e3 ? Math.round(v / 1e3) + 'K' : String(Math.round(v));
 }
-export function priceText(v) { return !shown(v) ? '—' : v < 1 ? v.toFixed(4) : v.toFixed(2); }
+/** A price: two decimals, or up to four when it has them (a stock under $1, a half-cent print such as 1.755). */
+export function priceText(v) { return !shown(v) ? '—' : v < 1 ? v.toFixed(4) : Math.abs(v * 100 - Math.round(v * 100)) > 1e-6 ? String(Number(v.toFixed(4))) : v.toFixed(2); }
 export function dollarsText(v) {
   if (!shown(v)) return '—';
   return v >= 1e9 ? '$' + (v / 1e9).toFixed(2) + 'B' : v >= 1e6 ? '$' + (v / 1e6).toFixed(v < 1e7 ? 1 : 0) + 'M' : '$' + Math.round(v / 1e3) + 'K';

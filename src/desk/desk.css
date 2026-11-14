@@ -336,11 +336,13 @@ td.row-actions .icon-button { padding: 0 3px; }
 .card-last { font-size: 20px; font-weight: 600; }
 .card-ext { margin-left: 6px; }
 .card-ext .breadth-tag { margin-left: 0; }
-.card-table td { vertical-align: baseline; }
-.card-table td.card-value { font-weight: 600; }
-.card-table td.card-detail { white-space: normal; color: var(--textDim); width: 100%; }
-.card-lines { margin-top: 6px; border-top: 1px solid var(--panelBorder); }
-.card-lines td { padding-top: 3px; }
+.card-rows { display: flex; flex-direction: column; gap: 3px; font-variant-numeric: tabular-nums; }
+.card-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
+.card-label { flex: 0 0 112px; }
+.card-value { font-weight: 600; white-space: nowrap; }
+.card-detail { flex: 1 1 170px; min-width: 0; color: var(--textDim); }
+.card-lines { margin-top: 6px; padding-top: 4px; border-top: 1px solid var(--panelBorder); }
+.card-lines .card-detail { flex-basis: 150px; }
 .card-link { cursor: pointer; color: var(--text); }
 .card-link:hover { text-decoration: underline; }
 .breadth-wait { padding: 12px 4px; }

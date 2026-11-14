@@ -118,7 +118,7 @@ test('the rules are Kevin\'s momo scan; a fund has no float rule; anything else 
 
 test('how the card writes its numbers, and which stock it shows', () => {
   assert.deepEqual([21541998, 949670, 24147000000, 5080084, 12345678, 812, null].map(sharesText), ['21.5M', '950K', '24.15B', '5.08M', '12.3M', '812', '—']);
-  assert.deepEqual([9.58, 0.8818, 161.04, null].map(priceText), ['9.58', '0.8818', '161.04', '—']);
+  assert.deepEqual([9.58, 0.8818, 161.04, 1.755, 3.615, 754.37, 9.5, null].map(priceText), ['9.58', '0.8818', '161.04', '1.755', '3.615', '754.37', '9.50', '—']);
   assert.deepEqual([47e6, 1.9e6, 4.01e12, 250000, null].map(dollarsText), ['$47M', '$1.9M', '$4010.00B', '$250K', '—']);
   assert.deepEqual([31.41289, -1.357, 0, -20.9, null].map(pctText), ['+31.4%', '−1.36%', '0.00%', '−20.9%', '—']);
   assert.deepEqual([5.35, 2, 431.7, 0.043, null].map(timesText), ['5.3×', '2.0×', '432×', '0.04×', '—']);

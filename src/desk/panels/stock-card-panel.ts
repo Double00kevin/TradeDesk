@@ -30,8 +30,8 @@ export function createStockCardPanel(ctx: DeskContext, state: any, doc: Document
   const mark = (r: any) => r.pass === true ? h('span', { class: 'cat-kind green', title: 'Your momo scan rule: ' + r.needs, doc }, 'pass')
     : r.pass === false ? h('span', { class: 'dim card-miss', title: 'Your momo scan rule', doc }, 'rule: ' + r.needs)
     : h('span', { class: 'dim', title: r.why || 'Not known yet', doc }, 'rule: ' + r.needs + (r.why ? ' (' + r.why + ')' : ' (not known yet)'));
-  const row = (label: string, value: Node | string, detail: Node | string | null, rule?: any, tip?: string) => h('tr', { title: tip, doc },
-    h('td', { class: 'dim', doc }, label), h('td', { class: 'card-value', doc }, value), h('td', { class: 'card-detail', doc }, detail, detail && rule ? ' · ' : null, rule ? mark(rule) : null));
+  const row = (label: string, value: Node | string, detail: Node | string | null, rule?: any, tip?: string) => h('div', { class: 'card-row', title: tip, doc },
+    h('span', { class: 'dim card-label', doc }, label), h('span', { class: 'card-value', doc }, value), h('span', { class: 'card-detail', doc }, detail, detail && rule ? ' · ' : null, rule ? mark(rule) : null));
 
   function drawCard(c: any) {
     const rule = (id: string) => c.rules.find((r: any) => r.id === id), up = (v: number | null) => v == null ? '' : v > 0 ? 'breadth-up' : v < 0 ? 'breadth-down' : '';
@@ -46,7 +46,7 @@ export function createStockCardPanel(ctx: DeskContext, state: any, doc: Document
 
     const f = c.float, v = c.volume, p = v.pace, hi = c.high, closed = c.phase === 'closed';
     const paceDetail = p.ratio == null ? p.why : closed ? sharesText(p.today) + ' on the day; a normal full day is ' + sharesText(p.normal) : sharesText(p.today) + ' so far; ' + sharesText(p.normal) + ' is normal by ' + ctMinuteText(p.asOf) + ' CT';
-    const table = h('table', { class: 'breadth-table card-table', doc },
+    const table = h('div', { class: 'card-rows', doc },
       row('Float', c.kind === 'fund' ? 'n/a' : f.shares == null ? 'not given' : sharesText(f.shares), f.outstanding ? 'of ' + sharesText(f.outstanding) + ' shares' + (f.shares ? ' (' + Math.round(f.shares / f.outstanding * 100) + '%)' : '') : null, rule('float'), 'Schwab\'s float, in shares. Schwab puts no date on it: after an offering or a reverse split it can be out of date.'),
       row('Pace', timesText(p.ratio), paceDetail + (p.sessions && p.sessions < 20 ? ' (only ' + p.sessions + ' past sessions)' : ''), rule('pace'), 'Volume so far against the average volume by the same time of day over the last ' + (p.sessions || 20) + ' sessions. Counted from Schwab\'s minute bars, premarket and after hours included, from 3:00 AM CT.'),
       row('Volume', sharesText(v.total), v.simple == null ? (v.avg ? null : 'Schwab sent no 3-month average') : timesText(v.simple) + ' a normal day (3-month average ' + sharesText(v.avg) + ')', undefined, 'Schwab\'s own volume total, against its 3-month average day.'),
@@ -73,8 +73,8 @@ export function createStockCardPanel(ctx: DeskContext, state: any, doc: Document
     const last = c.lastEarnings ? ' · last reported ' + UTC_DATE.format(dayDate(c.lastEarnings)) : '';
     const earnings = !cal ? wait : L.earnings ? h('span', { doc }, h('span', { class: 'cat-kind yellow', doc }, UTC_DATE.format(dayDate(L.earnings.date))), ' ' + WHEN_WORD[L.earnings.when])
       : h('span', { class: 'dim', doc }, 'none in the next ' + ((cal.earningsDays || []).length || 7) + ' trading days' + last);
-    const lines = h('table', { class: 'breadth-table card-table card-lines', doc },
-      ...([['Halt', halt], ['Filing', filing], ['Headline', headline], ['Earnings', earnings]] as [string, Node][]).map(([label, node]) => h('tr', { doc }, h('td', { class: 'dim', doc }, label), h('td', { class: 'card-detail', doc }, node))));
+    const lines = h('div', { class: 'card-rows card-lines', doc },
+      ...([['Halt', halt], ['Filing', filing], ['Headline', headline], ['Earnings', earnings]] as [string, Node][]).map(([label, node]) => h('div', { class: 'card-row', doc }, h('span', { class: 'dim card-label', doc }, label), h('span', { class: 'card-detail', doc }, node))));
     return [head, price, read, table, lines];
   }
 
