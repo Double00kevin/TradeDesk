@@ -7,8 +7,11 @@
 //   average day    GET /instruments `avg3MonthVolume` (Schwab's two 10-day figures disagree with each other)
 //   short interest `shortIntToFloat` is 0 on every stock sampled: not shown as a number
 //   after the close `quote.netPercentChange` is the after-hours move; the day's move is `regular.regularMarketPercentChange`
-// The day's high, the premarket high, the pace and the dollar volume are worked out from Schwab's 1-minute bars, premarket
-// and after-hours included, so they do not depend on which trades Schwab's own high and volume fields count.
+// The premarket high, the pace and the dollar volume are worked out from Schwab's 1-minute bars, premarket and after-hours
+// included. Seen live on 2026-11-14: the bars carry less volume than Schwab's own total (NMAX 4.43 of 5.08 million, SPY 30.0
+// of 38.7 million), so the pace compares bars with bars, and the dollar volume is the bars' average price × the larger of
+// the two volumes. After the close Schwab's `highPrice` is the regular-hours high (SOUN 3.615 with a premarket high of 3.67);
+// during the day the high comes from the bars until `highPrice` has been checked live.
 
 import { nyParts, nyToMs } from './catalysts.mjs';
 
@@ -125,7 +128,7 @@ export function stockCard({ now, symbol, details, profile = null, bars = [], bar
 
   // Highs: from the bars, so premarket trades are counted only where they belong. The live last price covers the minute still forming.
   const preHigh = phase === 'premarket' ? maxOf(stats.pre.high, last) : stats.pre.high;
-  const dayHigh = phase === 'premarket' ? null : phase === 'regular' ? maxOf(stats.reg.high ?? q.highPrice, last) : stats.reg.high ?? (pos(q.highPrice) ? q.highPrice : null);
+  const dayHigh = phase === 'premarket' ? null : phase === 'regular' ? maxOf(stats.reg.high ?? q.highPrice, last) : pos(q.highPrice) ? q.highPrice : stats.reg.high;
   const main = phase === 'premarket' ? { basis: 'premarket high', value: preHigh } : { basis: 'day high', value: dayHigh };
   const week52 = pos(q['52WeekHigh']) ? q['52WeekHigh'] : pos(co.high52) ? co.high52 : null;
   const high = { ...main, from: pctOf(price, main.value), pre: preHigh, week52, from52: pctOf(price, week52) };
@@ -135,7 +138,8 @@ export function stockCard({ now, symbol, details, profile = null, bars = [], bar
   const asOf = phase === 'closed' ? DAY_END : nyClock(barsAt ?? now).minute, normal = normalBy(profile, asOf);
   const pace = { ratio: stats.bars && pos(normal) ? stats.volume / normal : null, today: stats.bars ? stats.volume : null, normal, sessions: profile?.sessions ?? 0, asOf,
     why: !profile?.sessions ? 'no past sessions from Schwab yet' : !stats.bars ? 'no trades yet in this session' : !pos(normal) ? 'nothing normally trades by this time' : '' };
-  const volume = { total, avg, simple: total != null && avg ? total / avg : null, dollars: stats.bars ? stats.dollars : null, pace };
+  const dollars = stats.bars && stats.volume > 0 ? stats.dollars / stats.volume * Math.max(stats.volume, total ?? 0) : null;
+  const volume = { total, avg, simple: total != null && avg ? total / avg : null, dollars, pace };
 
   const float = { shares: pos(co.marketCapFloat) ? co.marketCapFloat : null, outstanding: pos(co.sharesOutstanding) ? co.sharesOutstanding : pos(d.fundamental?.sharesOutstanding) ? d.fundamental.sharesOutstanding : null };
   const R = MOMO_RULES, test = (v, ok) => v == null ? null : ok(v);
@@ -151,7 +155,7 @@ export function stockCard({ now, symbol, details, profile = null, bars = [], bar
     price: { value: price, last, regularLast }, change, ext, float, volume, high, rules,
     passed: rules.filter(x => x.pass === true).length, known: rules.filter(x => x.pass != null).length,
     hardToBorrow: typeof ref.isHardToBorrow === 'boolean' ? ref.isHardToBorrow : null,
-    lastEarnings: typeof d.fundamental?.lastEarningsDate === 'string' ? d.fundamental.lastEarningsDate.slice(0, 10) : null,
+    lastEarnings: !fund && typeof d.fundamental?.lastEarningsDate === 'string' ? d.fundamental.lastEarningsDate.slice(0, 10) : null,
     quoteTime: maxOf(q.quoteTime, q.tradeTime),
   };
 }
@@ -170,7 +174,7 @@ export function dollarsText(v) {
   return v >= 1e9 ? '$' + (v / 1e9).toFixed(2) + 'B' : v >= 1e6 ? '$' + (v / 1e6).toFixed(v < 1e7 ? 1 : 0) + 'M' : '$' + Math.round(v / 1e3) + 'K';
 }
 export function pctText(v) { return !shown(v) ? '—' : (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v).toFixed(Math.abs(v) < 10 ? 2 : 1) + '%'; }
-export function timesText(v) { return !shown(v) ? '—' : (v >= 100 ? String(Math.round(v)) : v.toFixed(1)) + '×'; }
+export function timesText(v) { return !shown(v) ? '—' : (v >= 100 ? String(Math.round(v)) : v.toFixed(v < 1 ? 2 : 1)) + '×'; }
 /** A New York minute of the day as a Central time: 600 → "9:00 AM". New York is always one hour ahead of Chicago. */
 export function ctMinuteText(nyMinute) { const m = Math.floor(nyMinute) - 60, hh = Math.floor(m / 60), mm = m % 60; return (hh % 12 || 12) + ':' + String(mm).padStart(2, '0') + (hh < 12 ? ' AM' : ' PM'); }
 /** The weekday of a trading day ('2026-11-13' → 'Friday'). */

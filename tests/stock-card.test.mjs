@@ -71,7 +71,7 @@ test('NMAX on Saturday: Friday\'s numbers, the day\'s change apart from the afte
   near(c.float.shares, 21541998.74149); assert.equal(c.float.outstanding, 89921348);
   assert.equal(c.volume.total, 5080084); assert.equal(c.volume.avg, 949670, 'the 3-month average, not either 10-day figure'); near(c.volume.simple, 5080084 / 949670);
   assert.equal(c.volume.pace.today, 5080000); near(c.volume.pace.normal, 480000); near(c.volume.pace.ratio, 5080000 / 480000); assert.equal(c.volume.pace.asOf, DAY_END, 'a finished day is measured against a full day');
-  assert.deepEqual([c.high.basis, c.high.value, c.high.pre, c.high.week52], ['day high', 9.99, 9.1, 12.11]); near(c.high.from, (9.58 / 9.99 - 1) * 100); near(c.high.from52, (9.58 / 12.11 - 1) * 100);
+  assert.deepEqual([c.high.basis, c.high.value, c.high.pre, c.high.week52], ['day high', 9.99, 9.1, 12.11]); near(c.volume.dollars, (100000 * 26.8 / 3 + 4000000 * 27.74 / 3 + 900000 * 28.68 / 3 + 80000 * 28.39 / 3) / 5080000 * 5080084, 1e-3); near(c.high.from, (9.58 / 9.99 - 1) * 100); near(c.high.from52, (9.58 / 12.11 - 1) * 100);
   assert.deepEqual(c.rules.map(r => [r.id, r.pass]), [['price', true], ['change', true], ['pace', true], ['dollars', true], ['float', true]]); assert.equal(c.passed, 5); assert.equal(c.known, 5);
   // No bars read yet: Schwab's own high stands in, and the pace and dollar volume are unknown, not failed.
   const bare = stockCard({ now, symbol: 'NMAX', details: details(), sessionDay: '2026-11-13' });
@@ -86,7 +86,8 @@ test('regular hours and premarket: the pace is like for like, and the premarket 
   assert.equal(c.phase, 'regular'); assert.equal(phaseText(c), 'REGULAR HOURS'); assert.equal(c.ext, null); near(c.change.pct, (9.3 / 7.29 - 1) * 100); assert.equal(c.change.word, 'today');
   assert.equal(c.volume.pace.asOf, 660, 'measured when the bars were read'); near(c.volume.pace.normal, 84 * 1000); near(c.volume.pace.ratio, (60000 + 90 * 1666) / 84000);
   assert.deepEqual([c.high.basis, c.high.value, c.high.pre], ['day high', 9.4, 9.8]); near(c.high.from, (9.3 / 9.4 - 1) * 100);
-  near(c.volume.dollars, 60000 * (9.8 + 8.9 + 9) / 3 + 90 * 1666 * (9.4 + 9.1 + 9.2) / 3); assert.equal(ruleOf(c, 'dollars').pass, false, 'about $1.9M'); assert.equal(ruleOf(c, 'pace').pass, true); assert.equal(c.passed, 4);
+  const barsDollars = 60000 * (9.8 + 8.9 + 9) / 3 + 90 * 1666 * (9.4 + 9.1 + 9.2) / 3, barsVolume = 60000 + 90 * 1666;
+  near(c.volume.dollars, barsDollars / barsVolume * 2100000, 1e-3); assert.equal(ruleOf(c, 'dollars').pass, true, 'Schwab\'s larger total at the bars\' average price: about $19M'); assert.equal(ruleOf(c, 'pace').pass, true); assert.equal(c.passed, 5);
   // A new high inside the minute still forming shows through the live last price.
   const spike = stockCard({ now, symbol: 'NMAX', details: { ...live, quote: { ...live.quote, lastPrice: 9.6 } }, profile, bars: today, barsAt: et(13, 11), sessionDay: '2026-11-13' });
   assert.equal(spike.high.value, 9.6); near(spike.high.from, 0);
@@ -108,7 +109,9 @@ test('the rules are Kevin\'s momo scan; a fund has no float rule; anything else 
   assert.deepEqual(big.rules.map(r => r.pass), [false, false, null, null, false]);
   const none = stockCard({ now, symbol: 'NMAX', details: { ...d, company: { ...d.company, marketCapFloat: 0 } }, sessionDay: '2026-11-13' });
   assert.equal(none.float.shares, null, 'a float of 0 is "not given", never a tiny float'); assert.equal(ruleOf(none, 'float').pass, null);
-  const fund = stockCard({ now, symbol: 'SPY', details: { ...d, assetSubType: 'ETF' }, sessionDay: '2026-11-13' }); assert.equal(fund.kind, 'fund'); assert.equal(ruleOf(fund, 'float').pass, null); assert.equal(ruleOf(fund, 'float').why, 'a fund has no float');
+  const fund = stockCard({ now, symbol: 'SPY', details: { ...d, assetSubType: 'ETF' }, sessionDay: '2026-11-13' }); assert.equal(fund.kind, 'fund'); assert.equal(fund.lastEarnings, null);
+  // After the close the high is Schwab's own regular-hours high, even when a bar carries a higher odd print.
+  assert.equal(stockCard({ now, symbol: 'NMAX', details: d, bars: [bar(et(13, 10), 1000, 9.5, 10.02, 9.4)], sessionDay: '2026-11-13' }).high.value, 9.99); assert.equal(ruleOf(fund, 'float').pass, null); assert.equal(ruleOf(fund, 'float').why, 'a fund has no float');
   assert.deepEqual(stockCard({ now, symbol: '/ES', details: { assetMainType: 'FUTURE' } }), { symbol: '/ES', kind: 'other', assetType: 'FUTURE', at: now });
   assert.equal(stockCard({ now, symbol: 'ZZZZ', details: normaliseDetails('ZZZZ', {}, null) }).kind, 'other');
 });
@@ -118,7 +121,7 @@ test('how the card writes its numbers, and which stock it shows', () => {
   assert.deepEqual([9.58, 0.8818, 161.04, null].map(priceText), ['9.58', '0.8818', '161.04', '—']);
   assert.deepEqual([47e6, 1.9e6, 4.01e12, 250000, null].map(dollarsText), ['$47M', '$1.9M', '$4010.00B', '$250K', '—']);
   assert.deepEqual([31.41289, -1.357, 0, -20.9, null].map(pctText), ['+31.4%', '−1.36%', '0.00%', '−20.9%', '—']);
-  assert.deepEqual([5.35, 2, 431.7, null].map(timesText), ['5.3×', '2.0×', '432×', '—']);
+  assert.deepEqual([5.35, 2, 431.7, 0.043, null].map(timesText), ['5.3×', '2.0×', '432×', '0.04×', '—']);
   assert.deepEqual([570, 660.5, 240, 780, 1199].map(ctMinuteText), ['8:30 AM', '10:00 AM', '3:00 AM', '12:00 PM', '6:59 PM']);
   assert.equal(phaseText({ phase: 'closed', sessionDay: '2026-11-13', today: '2026-11-13' }), 'CLOSED · today\'s numbers'); assert.equal(phaseText({ phase: 'after' }), 'AFTER HOURS');
   assert.deepEqual(cardSymbol('schwab|US:NMAX'), { symbol: 'NMAX', why: '' }); assert.deepEqual(cardSymbol('schwab|US:BRK/B'), { symbol: 'BRK/B', why: '' });

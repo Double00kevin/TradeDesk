@@ -28,7 +28,7 @@ Rewrite this page in place. Keep it under 700 words. Claude trims it at the end 
 
 - Prove the desk alongside building; no separate "prove first" phase.
 - Scanner parked (2026-11-13): thinkorswim's stays. Schwab has only top-10 lists ([findings](docs/SCHWAB_TRADER_API_REFERENCE.md#live-test-findings)).
-- Stock card (2026-11-14). Float; pace RVOL (20 sessions) beside volume ÷ the 3-month average; distance from today's and the 52-week high. Green pass per momo rule, a miss stays grey. Premarket: volume, pace, gap, premarket high. After the close: day and after-hours change apart. Lines: halt, filing, headline, next earnings. No short interest (Schwab sends 0). Futures: "stocks only". Highs, pace and dollar volume come from Schwab's minute bars.
+- Stock card (2026-11-14). Float; pace RVOL (20 sessions) beside volume ÷ the 3-month average; distance from today's and the 52-week high. Green pass per momo rule, a miss stays grey. Premarket: volume, pace, gap, premarket high. After the close: day and after-hours change apart. Lines: halt, filing, headline, next earnings. No short interest (Schwab sends 0). Futures: "stocks only". Monday: check Schwab's live day high against the bars.
 - Working habits (2026-11-10): one job per thread; every change reported with what was and was not checked. 2026-11-14: one build per conversation; Claude leads, helper agents do bounded pieces.
 - Chart gamma levels (2026-11-11): NQ from QQQ, ES from SPY, always; NDX/SPX route off.
 - Themes (2026-11-12): one fund per theme; Kevin’s own stock baskets later, quantum first.
