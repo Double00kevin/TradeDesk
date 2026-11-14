@@ -4,7 +4,7 @@
 // refuses is left alone for 10 minutes.
 
 import { NEWS_FEEDS, activeFeeds, mergeNews, namesMine, newsStore, parseFeed, pruneNews, stories } from '../../src/core/news.mjs';
-import { delayStats, deskStocks, normaliseCatalystSettings } from '../../src/core/catalysts.mjs';
+import { delayStats, deskStocks, normaliseCatalystSettings, publicCatalystSettings } from '../../src/core/catalysts.mjs';
 
 const DAY = 86400e3;
 class HttpError extends Error { constructor(status) { super('http ' + status); this.status = status; } }
@@ -59,7 +59,7 @@ export class NewsReader {
   snapshot() {
     const now = this.now(), mine = new Set(this.mine()), cfg = this.cfg(), on = new Set(this.active().map(f => f.id)), all = stories(this.store).map(s => ({ ...s, mine: namesMine(s, mine) }));
     return {
-      at: now, mine: [...mine], total: all.length, settings: { symbols: cfg.symbols, contactSet: Boolean(cfg.contact), newsOn: cfg.newsOn },
+      at: now, mine: [...mine], total: all.length, settings: publicCatalystSettings(cfg),
       sources: this.feeds.map(f => { const s = this.src[f.id]; if (!on.has(f.id)) return { id: f.id, name: f.name, state: 'off', note: f.ask, lastOk: null, items: 0, delay: delayStats([]) }; return { id: f.id, name: f.name, state: s.state === 'ok' && now - s.lastOk > 3 * this.everyMs + 30e3 ? 'stale' : s.state, note: s.note, lastOk: s.lastOk || null, items: s.count, delay: delayStats(s.delays) }; }),
       mineItems: all.filter(s => s.mine).slice(0, 300), items: all.filter(s => !s.macro && (s.tickers.length || s.feeds.some(f => f !== 'prnewswire'))).slice(0, 300) /* a wire release that names no stock is noise here */, macro: all.filter(s => s.macro).slice(0, 150),
     };

@@ -24,7 +24,8 @@ import { normaliseSignalSettings, signalOptions } from './signal-settings.mjs';
 import { BreadthReader } from './breadth.mjs';
 import { CatalystReader } from './catalysts.mjs';
 import { NewsReader } from './news.mjs';
-import { normaliseCatalystSettings } from '../../src/core/catalysts.mjs';
+import { CalendarReader } from './events-calendar.mjs';
+import { normaliseCatalystSettings, publicCatalystSettings } from '../../src/core/catalysts.mjs';
 import { BREADTH_DEFAULTS, normaliseBreadthSettings } from '../../src/core/breadth.mjs';
 import { SECTOR_DEFAULTS, THEME_DEFAULTS, normaliseFunds } from '../../src/core/rotation.mjs';
 import { MEGA_DEFAULTS } from '../../src/core/megacaps.mjs';
@@ -226,6 +227,8 @@ export class DeskService {
       schwabStatus: () => Object.fromEntries(Object.entries(this.sourceStatus.schwab?.facts?.quotes || {}).filter(([, f]) => typeof f?.status === 'string').map(([sym, f]) => [sym, f.status])) });
     // News panel: the free headline feeds, asked only while a News panel is open (news.mjs). Kevin's own stocks are the same list as Filings and Halts.
     this.news = new NewsReader({ settings: () => this.settings.catalysts, instruments: () => this.settings.instruments });
+    // Calendar panel: economic releases and earnings dates, read only while a Calendar panel is open (events-calendar.mjs).
+    this.eventsCalendar = new CalendarReader({ settings: () => this.settings.catalysts, instruments: () => this.settings.instruments, megacaps: () => normaliseFunds(this.settings.breadth?.megacaps, MEGA_DEFAULTS).map(f => f.symbol) });
     this.bookMakers = new BookMakers(); // per live market, the maker lists of its latest book image (Schwab books; DOM and snapshot API detail, never engine state)
     this.patterns = new PatternStore(runtime);
     this.isSource = sourceChecker(this); // built-in and registered adapter sources (DEFINITIONS B5)
@@ -318,6 +321,7 @@ export class DeskService {
     await step('breadth reader stop', () => this.breadth.stop());
     await step('filings and halts reader stop', () => this.catalysts.stop());
     await step('headlines reader stop', () => this.news.stop());
+    await step('events calendar reader stop', () => this.eventsCalendar.stop());
     await step('verified reads save', () => this.saveVerifiedReads());
     for (const [name, s] of this.sources) {
       await step('source ' + name + ' stop', async () => {
@@ -762,7 +766,7 @@ export class DeskService {
     this.clientSeq = (this.clientSeq || 0) + 1; client.label = 'client #' + this.clientSeq + ' (connected ' + new Date().toISOString().slice(11, 19) + ' UTC)'; // names the client in log lines (which browser page started a futures-option board)
     this.clients.add(client);
     ws.onmessage = text => { void this.clientMessage(client, text); };
-    ws.onclose = () => { this.clients.delete(client); for (const id of client.watching) this.watchers.get(id)?.delete(client); for (const id of client.orders || []) this.orderUnwatch(client, id); this.gex.dropClient(client); this.breadth.remove(client); this.catalysts.remove(client); this.news.remove(client); };
+    ws.onclose = () => { this.clients.delete(client); for (const id of client.watching) this.watchers.get(id)?.delete(client); for (const id of client.orders || []) this.orderUnwatch(client, id); this.gex.dropClient(client); this.breadth.remove(client); this.catalysts.remove(client); this.news.remove(client); this.eventsCalendar.remove(client); };
     client.send({ t: 'hello', version: 2, platform: process.platform, status: this.status(), settings: this.publicSettings(), alerts: { rules: this.alerts.rules, log: this.alerts.log.slice(-50) }, browserRestore: this.browserState.pending });
     return client;
   }
@@ -878,12 +882,14 @@ export class DeskService {
         case 'catalysts-unwatch': this.catalysts.remove(client); return reply({ ok: true });
         case 'news-watch': return reply({ ok: true, snapshot: this.news.add(client) });
         case 'news-unwatch': this.news.remove(client); return reply({ ok: true });
+        case 'calendar-watch': return reply({ ok: true, snapshot: this.eventsCalendar.add(client) });
+        case 'calendar-unwatch': this.eventsCalendar.remove(client); return reply({ ok: true });
         case 'catalysts-settings': {
           const cur = normaliseCatalystSettings(this.settings.catalysts), inp = m.settings && typeof m.settings === 'object' ? m.settings : {};
           if ('contact' in inp && !normaliseCatalystSettings({ contact: inp.contact }).contact) return reply({ ok: false, error: 'That does not look like an email address.' });
           this.settings.catalysts = normaliseCatalystSettings({ ...cur, ...inp });
-          await this.saveSettings(); this.catalysts.settingsChanged(); this.news.settingsChanged();
-          return reply({ ok: true, settings: { symbols: this.settings.catalysts.symbols, contactSet: Boolean(this.settings.catalysts.contact), newsOn: this.settings.catalysts.newsOn } });
+          await this.saveSettings(); this.catalysts.settingsChanged(); this.news.settingsChanged(); this.eventsCalendar.settingsChanged();
+          return reply({ ok: true, settings: publicCatalystSettings(this.settings.catalysts) });
         }
         // Watch panels: a window with a breadth panel open gets a { t: 'breadth' } snapshot every second (breadth.mjs).
         case 'breadth-watch': return reply({ ok: true, snapshot: this.breadth.add(client), defaults: BREADTH_DEFAULTS });

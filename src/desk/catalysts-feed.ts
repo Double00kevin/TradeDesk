@@ -5,6 +5,7 @@
 import type { DeskContext } from './context';
 import { toast } from './ui';
 import { alertSoundEnabled, chime, claimAlertSound } from './panels/alerts-panel';
+import { dueWarnings } from '../core/events-calendar.mjs';
 
 export type CatalystSnapshot = Record<string, any>;
 type Listener = (s: CatalystSnapshot) => void;
@@ -23,9 +24,15 @@ export function newsAlerts(s: CatalystSnapshot, since: number, done: Set<string>
   return (s.mineItems || []).filter((n: any) => n.press && n.live && n.seen > since && !done.has('n' + n.id)).map((n: any) => ({ id: 'n' + n.id, text: n.tickers.join(', ') + ' press release: ' + n.title }));
 }
 
+const CT_CLOCK = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', hour: 'numeric', minute: '2-digit', hour12: true });
+/** The warning before a high-importance release: once per release, inside the minutes Kevin set (0 = none). */
+export function calendarAlerts(s: CatalystSnapshot, _since: number, done: Set<string>): Alert[] {
+  return (dueWarnings(s.events || [], s.at, s.settings?.calendarWarn ?? 5) as any[]).filter(e => !done.has('c' + e.id)).map(e => ({ id: 'c' + e.id, text: e.title + ' at ' + CT_CLOCK.format(new Date(e.at)) + ' CT, in ' + Math.max(1, Math.round((e.at - s.at) / 60e3)) + ' min' }));
+}
+
 class CatalystFeed {
   listeners = new Set<Listener>(); last: CatalystSnapshot | null = null; since = Date.now(); done = new Set<string>();
-  constructor(private ctx: DeskContext, private topic: 'catalysts' | 'news', private alerts: (s: CatalystSnapshot, since: number, done: Set<string>) => Alert[]) {
+  constructor(private ctx: DeskContext, private topic: 'catalysts' | 'news' | 'calendar', private alerts: (s: CatalystSnapshot, since: number, done: Set<string>) => Alert[]) {
     ctx.conn.on(m => { if (m.t === topic) this.emit(m); });
     ctx.conn.onState(s => { if (s === 'open' && this.listeners.size) this.watch(); }); // a reconnected desk is asked again
   }
@@ -42,7 +49,12 @@ class CatalystFeed {
     return () => { this.listeners.delete(fn); if (!this.listeners.size) { this.last = null; this.ctx.conn.request(this.topic + '-unwatch').catch(() => {}); } };
   }
 }
-const feeds = new WeakMap<DeskContext, CatalystFeed>(), newsFeeds = new WeakMap<DeskContext, CatalystFeed>();
+const feeds = new WeakMap<DeskContext, CatalystFeed>(), newsFeeds = new WeakMap<DeskContext, CatalystFeed>(), calendarFeeds = new WeakMap<DeskContext, CatalystFeed>();
+/** Receive every calendar snapshot (server/desk/events-calendar.mjs); returns the function that stops it. */
+export function subscribeCalendar(ctx: DeskContext, fn: Listener) {
+  let feed = calendarFeeds.get(ctx); if (!feed) calendarFeeds.set(ctx, feed = new CatalystFeed(ctx, 'calendar', calendarAlerts));
+  return feed.add(fn);
+}
 /** Receive every filings-and-halts snapshot; returns the function that stops it. */
 export function subscribeCatalysts(ctx: DeskContext, fn: Listener) {
   let feed = feeds.get(ctx); if (!feed) feeds.set(ctx, feed = new CatalystFeed(ctx, 'catalysts', newAlerts));

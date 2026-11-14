@@ -8,7 +8,7 @@
 //   Nasdaq   the halt list refreshes once a minute and asks for no more than one request a minute: asked every 65 s.
 //   NYSE     the backup, asked only while Nasdaq's list has not answered for 3 minutes.
 
-import { classifyFiling, delayStats, deskStocks, groupFilings, normaliseCatalystSettings, parseNasdaqHalts, parseNyseHalts, parseSecCurrent, parseSubmissions, secOpen, subjectsOf, tickerMaps } from '../../src/core/catalysts.mjs';
+import { classifyFiling, delayStats, deskStocks, groupFilings, normaliseCatalystSettings, parseNasdaqHalts, publicCatalystSettings, parseNyseHalts, parseSecCurrent, parseSubmissions, secOpen, subjectsOf, tickerMaps } from '../../src/core/catalysts.mjs';
 
 export const SEC_CURRENT = 'https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=&company=&dateb=&owner=include&count=100&output=atom';
 export const SEC_TICKERS = 'https://www.sec.gov/files/company_tickers.json';
@@ -157,7 +157,7 @@ export class CatalystReader {
     const rows = [...this.filings.values()].map(f => this.filingRow(f, mine)).sort((a, b) => b.at - a.at);
     const stale = (s, limit) => s.state === 'ok' && now - s.lastOk > limit;
     return {
-      at: now, mine: [...mine], settings: { symbols: cfg.symbols, contactSet: Boolean(cfg.contact), newsOn: cfg.newsOn },
+      at: now, mine: [...mine], settings: publicCatalystSettings(cfg),
       filings: { state: stale(this.sec, 30e3) ? 'stale' : this.sec.state, note: this.sec.note, lastOk: this.sec.lastOk || null, delay: delayStats(this.sec.delays), total: this.filings.size,
         mine: rows.filter(r => r.mine).slice(0, 300),
         offerings: rows.filter(r => r.kind === 'offering' && now - r.at < DAY * 3).slice(0, 300) },

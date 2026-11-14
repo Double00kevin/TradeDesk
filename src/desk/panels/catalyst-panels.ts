@@ -3,7 +3,8 @@
 // as the backup). The panels show what was filed or halted and when; they never say what to do.
 
 import { h, ICONS, dialog, toast } from '../ui';
-import { subscribeCatalysts, subscribeNews, type CatalystSnapshot } from '../catalysts-feed';
+import { subscribeCatalysts, subscribeNews, subscribeCalendar, type CatalystSnapshot } from '../catalysts-feed';
+import { nextHigh } from '../../core/events-calendar.mjs';
 import type { DeskContext } from '../context';
 import type { Panel } from './panel';
 import { haltView, tickersFromText, KIND_WORD } from '../../core/catalysts.mjs';
@@ -43,9 +44,11 @@ async function openSettings(ctx: DeskContext, s: CatalystSnapshot | null, doc: D
     h('p', { class: 'form-hint', doc }, 'The SEC asks every program that reads its filings to name a contact. The address is sent to the SEC with each request and to nobody else; it is saved on this PC only.'));
   const optional = (NEWS_FEEDS as any[]).filter(f => f.ask).map(f => { const box = h('input', { type: 'checkbox', doc }) as HTMLInputElement; box.checked = (s.settings.newsOn || []).includes(f.id); return { id: f.id as string, box, row: h('label', { class: 'cat-option', doc }, box, ' ', f.name, h('span', { class: 'form-hint', doc }, ' ' + String(f.ask).replace(/^Off: /, ''))) }; });
   body.append(h('div', { class: 'form-label', doc }, 'Optional headline feeds (off until you switch them on)'), ...optional.map(o => o.row));
+  const warn = h('input', { type: 'number', min: 0, max: 60, step: 1, value: String(s.settings.calendarWarn ?? 5), doc }) as HTMLInputElement;
+  body.append(h('div', { class: 'form-label', doc }, 'Calendar: sound this many minutes before a high-importance release'), warn, h('p', { class: 'form-hint', doc }, '0 = no sound. It plays while a Calendar panel is open.'));
   if (await dialog('Filings, halts and news settings', body, [{ id: 'save', label: 'Save', kind: 'primary' }, { id: 'close', label: 'Cancel' }], doc) !== 'save') return;
   try {
-    await ctx.conn.request('catalysts-settings', { settings: { symbols: tickersFromText(box.value), newsOn: optional.filter(o => o.box.checked).map(o => o.id), ...(mail.value.trim() ? { contact: mail.value.trim() } : {}) } });
+    await ctx.conn.request('catalysts-settings', { settings: { symbols: tickersFromText(box.value), newsOn: optional.filter(o => o.box.checked).map(o => o.id), calendarWarn: Number(warn.value), ...(mail.value.trim() ? { contact: mail.value.trim() } : {}) } });
     toast('Settings saved. A new ticker\'s filings of the last week fill in within a few seconds.', 'info', doc);
   } catch (e) { toast('Settings not saved: ' + (e as Error).message, 'error', doc); }
 }
@@ -53,7 +56,7 @@ async function openSettings(ctx: DeskContext, s: CatalystSnapshot | null, doc: D
 function catalystPanel(ctx: DeskContext, state: any, doc: Document, title: (t: string) => void, kind: string, name: string, draw: Draw, extra: Extra): Panel {
   const root = h('div', { class: 'panel breadth-panel', doc }), body = h('div', { class: 'breadth-body', doc }), foot = h('div', { class: 'breadth-foot', doc });
   let last: CatalystSnapshot | null = null;
-  const gear = h('button', { class: 'icon-button', html: ICONS.settings, title: 'Settings: your extra tickers and the SEC contact email', doc, onclick: () => void openSettings(ctx, last, doc) });
+  const gear = h('button', { class: 'icon-button', html: ICONS.settings, title: 'Settings: your extra tickers, the contact email, optional feeds and the calendar warning', doc, onclick: () => void openSettings(ctx, last, doc) });
   const paint = () => {
     if (!last) { body.replaceChildren(h('div', { class: 'dim breadth-wait', doc }, 'Waiting for the desk…')); foot.textContent = ''; return; }
     const st = extra.status(last), quiet = Date.now() - last.at > (extra.quietMs || 15000);
@@ -160,4 +163,55 @@ export function createNewsPanel(ctx: DeskContext, state: any, doc: Document, tit
     const empty = tab === 'macro' && fj?.state === 'off' ? 'The macro feed is switched off. ' + String(fj.note).replace(/^Off: /, '') + ' You can switch it on in this panel\'s settings.' : tab === 'mine' ? (mine.length ? 'No headlines for your stocks yet.' : 'No stocks to follow yet. Add a stock to the desk, or type tickers in this panel\'s settings.') : 'No headlines yet; the feeds are read over the first minute.';
     return [h('div', { class: 'breadth-session', doc: d }, note), rows.length ? table : h('div', { class: 'dim breadth-wait', doc: d }, empty)];
   }, { status: newsStatus, subscribe: subscribeNews, quietMs: 30000, tools: (d, repaint) => picker(d, state, 'tab', [['mine', 'My stocks', 'Headlines that name one of your stocks'], ['all', 'All', 'Every stock headline, newest first'], ['macro', 'Macro', 'Economic and central-bank squawk']], repaint) });
+}
+
+// ---- Calendar: economic releases and earnings dates (rules: src/core/events-calendar.mjs) ----------------------------
+const CT_DATE = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', weekday: 'short', month: 'short', day: 'numeric' });
+const CT_HM = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', hour: 'numeric', minute: '2-digit', hour12: true });
+const UTC_DATE = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric' });
+/** "2d 4h", "3h 12m", "9m": how long until a moment. */
+export function untilText(ms: number) { const m = Math.max(0, Math.round(ms / 60e3)), d = Math.floor(m / 1440), hh = Math.floor((m % 1440) / 60); return d ? d + 'd ' + hh + 'h' : hh ? hh + 'h ' + (m % 60) + 'm' : m + 'm'; }
+const LEVEL: Record<string, [string, string]> = { high: ['High', 'red'], medium: ['Medium', 'yellow'], low: ['Low', ''], holiday: ['Holiday', ''] };
+const WHEN_WORD: Record<string, string> = { before: 'Before the open', after: 'After the close', unknown: 'Time not given' };
+const capText = (v: number) => !v ? '—' : v >= 1e12 ? '$' + (v / 1e12).toFixed(2) + 'T' : v >= 1e9 ? '$' + (v / 1e9).toFixed(1) + 'B' : '$' + Math.round(v / 1e6) + 'M';
+
+export function calendarStatus(s: CatalystSnapshot): Status {
+  const src: any[] = (s.sources || []).filter((x: any) => x.state !== 'off'), off: any[] = (s.sources || []).filter((x: any) => x.state === 'off'), bad = src.filter(x => !['ok', 'starting'].includes(x.state)), ok = src.filter(x => x.state === 'ok');
+  return { text: ok.length + ' of ' + src.length + ' sources answering' + (bad.length ? ' · NOT UPDATING: ' + bad.map(x => x.name + ' (' + (x.note || 'stopped answering') + ')').join('; ') : '') + (off.length ? ' · off: ' + off.map(x => x.name + ' (' + x.note + ')').join('; ') : '') + ' · schedules are read a few times a day; no source shows the released number', warn: bad.length > 0 || off.length > 0, old: src.length > 0 && !ok.length && !src.some(x => x.state === 'starting') };
+}
+
+export function createCalendarPanel(ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel {
+  return catalystPanel(ctx, state, doc, title, 'calendar', 'Calendar', (s, d) => {
+    const now = Date.now(), dayRow = (label: string, cols: number) => h('tr', { class: 'cat-day', doc: d }, h('th', { colSpan: cols, doc: d }, label));
+    if ((state.tab || 'economic') === 'earnings') {
+      const rows: any[] = s.earnings || [], table = h('table', { class: 'breadth-table cat-table', doc: d }, h('tr', { doc: d }, ...['When', 'Stock', 'Company', 'Expected EPS', 'Analysts', 'Market cap'].map(x => h('th', { doc: d }, x))));
+      let day = '';
+      for (const r of rows) {
+        if (r.date !== day) { day = r.date; table.append(dayRow(UTC_DATE.format(new Date(r.date + 'T12:00:00Z')), 6)); }
+        table.append(h('tr', { class: r.mine ? 'cat-mine' : '', title: r.name + (r.mine ? '\nOne of your stocks' : r.mega ? '\nA mega-cap' : ''), doc: d },
+          h('td', { class: r.when === 'unknown' ? 'dim' : '', doc: d }, WHEN_WORD[r.when]),
+          h('td', { doc: d }, h('b', { class: 'cat-sym', title: 'Show ' + r.symbol + ' on the green link group', doc: d, onclick: () => showStock(ctx, r.symbol, d) }, r.symbol), r.mega && !r.mine ? h('span', { class: 'breadth-tag', doc: d }, 'mega-cap') : null),
+          h('td', { class: 'dim cat-name', doc: d }, r.name), h('td', { doc: d }, r.eps || '—'), h('td', { class: 'dim', doc: d }, r.ests ? String(r.ests) : '—'), h('td', { class: 'dim', doc: d }, capText(r.cap))));
+      }
+      return [h('div', { class: 'breadth-session', doc: d }, 'Earnings for the next ' + (s.earningsDays || []).length + ' trading days, from Nasdaq.com: your stocks first, then the mega-caps, then the 80 biggest companies each day. The source does not say whether a date is confirmed by the company; treat dates more than two weeks out as provisional.'),
+        rows.length ? table : h('div', { class: 'dim breadth-wait', doc: d }, 'Reading the earnings calendar: one day every two seconds…')];
+    }
+    const showLow = Boolean(state.low), all: any[] = s.events || [], rows = all.filter(e => showLow || e.importance !== 'low'), next = nextHigh(all, now) as any;
+    const table = h('table', { class: 'breadth-table cat-table', doc: d }, h('tr', { doc: d }, ...['Time (CT)', 'Event', 'Importance', 'Forecast', 'Previous'].map(x => h('th', { doc: d }, x))));
+    let day = '';
+    for (const e of rows) {
+      const label = CT_DATE.format(new Date(e.at)); if (label !== day) { day = label; table.append(dayRow(label + (label === CT_DATE.format(new Date(now)) ? ' · today' : ''), 5)); }
+      const [word, colour] = LEVEL[e.importance] || LEVEL.low, src = (s.sources || []).find((x: any) => x.id === e.source)?.name || e.source;
+      table.append(h('tr', { class: e.at <= now ? 'cat-done' : '', title: e.title + '\nSource: ' + src + (e.at <= now ? '\nAlready out (the number itself is not shown here)' : '\nIn ' + untilText(e.at - now)), doc: d },
+        h('td', { doc: d }, CT_HM.format(new Date(e.at))), h('td', { class: 'cat-headline', doc: d }, e.title),
+        h('td', { doc: d }, h('span', { class: 'cat-kind ' + (e.at <= now ? '' : colour), doc: d }, word)), h('td', { doc: d }, e.forecast || '—'), h('td', { class: 'dim', doc: d }, e.previous || '—')));
+    }
+    const wk = s.forecastWeek, hidden = all.length - rows.length, warn = s.settings?.calendarWarn ?? 5;
+    return [h('div', { class: 'breadth-read', doc: d }, h('span', { class: 'dim', doc: d }, 'Next high-importance release'), next ? h('span', { class: 'breadth-badge red', doc: d }, next.title) : h('span', { class: 'breadth-badge', doc: d }, 'none in the next four weeks'), next ? h('span', { doc: d }, CT_DATE.format(new Date(next.at)) + ', ' + CT_HM.format(new Date(next.at)) + ' CT · in ' + untilText(next.at - now)) : null),
+      h('div', { class: 'breadth-session', doc: d }, 'US events, yesterday to four weeks ahead. ' + (wk ? 'Forecasts and importance for ' + CT_DATE.format(new Date(wk.from + 12 * 3600e3)) + ' to ' + CT_DATE.format(new Date(wk.to - 36 * 3600e3)) + ' are Forex Factory\'s; other dates come from the official schedules, which give no forecast. ' : 'Forex Factory has not answered, so there are no forecasts; dates come from the official schedules. ') + (warn > 0 ? 'A sound plays ' + warn + ' minutes before a high-importance release.' : 'The warning sound is off.') + (hidden ? ' ' + hidden + ' low-importance events hidden.' : '')),
+      rows.length ? table : h('div', { class: 'dim breadth-wait', doc: d }, all.length ? 'Only low-importance events in this window; press "Low" to see them.' : 'Reading the schedules…')];
+  }, { status: calendarStatus, subscribe: subscribeCalendar, quietMs: 30000, everyMs: 30000, tools: (d, repaint) => {
+    const low = h('button', { class: 'btn small ' + (state.low ? 'primary' : 'outline'), title: 'Show or hide low-importance events (minor releases, most Fed speeches, bill auctions)', doc: d, onclick: () => { state.low = !state.low; low.className = 'btn small ' + (state.low ? 'primary' : 'outline'); repaint(); } }, 'Low');
+    return [...picker(d, state, 'tab', [['economic', 'Economic', 'Economic releases, Fed events and Treasury auctions'], ['earnings', 'Earnings', 'Who reports earnings over the next trading days']], repaint), low];
+  } });
 }

@@ -112,7 +112,7 @@ test('feeds with an open terms question stay off until Kevin switches them on', 
   assert.deepEqual([...new Set(w.calls.map(c => c.url))].sort(), ['stn', 'stocktitan', 'seekingalpha', 'prnewswire'].map(w.url).sort(), 'the two are never asked');
   const s = w.reader.snapshot(), by = Object.fromEntries(s.sources.map(x => [x.id, x]));
   assert.equal(by.benzinga.state, 'off'); assert.match(by.benzinga.note, /terms of use could not be read/); assert.equal(by.financialjuice.state, 'off'); assert.match(by.financialjuice.note, /written permission/);
-  assert.equal(s.macro.length, 0); assert.deepEqual(s.settings, { symbols: [], contactSet: false, newsOn: [] });
+  assert.equal(s.macro.length, 0); assert.deepEqual(s.settings, { symbols: [], contactSet: false, newsOn: [], calendarWarn: 5 });
 });
 
 test('one feed at a time, spread across the minute, only while a window watches', async () => {

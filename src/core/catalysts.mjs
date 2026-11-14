@@ -221,8 +221,11 @@ export function normaliseCatalystSettings(s) {
   const contact = typeof s?.contact === 'string' && /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(s.contact.trim()) ? s.contact.trim() : '';
   const symbols = [...new Set((Array.isArray(s?.symbols) ? s.symbols : []).map(x => String(x).trim().toUpperCase()).filter(x => TICKER.test(x)))].slice(0, 60);
   const newsOn = [...new Set((Array.isArray(s?.newsOn) ? s.newsOn : []).map(String).filter(x => /^[a-z]{2,20}$/.test(x)))].slice(0, 12); // optional headline feeds switched on (src/core/news.mjs)
-  return { contact, symbols, newsOn };
+  const warn = s?.calendarWarn == null || s.calendarWarn === '' ? NaN : Number(s.calendarWarn), calendarWarn = Number.isFinite(warn) ? Math.min(60, Math.max(0, Math.round(warn))) : 5; // minutes of warning before a high-importance release; 0 = none
+  return { contact, symbols, newsOn, calendarWarn };
 }
+/** The settings a window may see: everything but the contact address itself. */
+export const publicCatalystSettings = cfg => ({ symbols: cfg.symbols, contactSet: Boolean(cfg.contact), newsOn: cfg.newsOn, calendarWarn: cfg.calendarWarn });
 /** Tickers typed in a box: any mix of spaces, commas and lines. */
 export const tickersFromText = text => normaliseCatalystSettings({ symbols: String(text || '').split(/[\s,;]+/) }).symbols;
 /** The stock tickers among the desk's instruments ("schwab|US:NVDA"). */
