@@ -80,6 +80,8 @@ const MAX_CLIENT_BACKLOG = 32 * 1024 * 1024;
 const RECOVERY_REASONS = new Set(['disconnect', 'relogin', 'resubscribed', 'history-relogin']);
 // How long after "resubscribed" the hub logs which books are ready again (checkRecoveryLater).
 const RECOVERY_CHECK_MS = 60000;
+// How long after "resubscribed" the hub asks the bridge once more for the books still without their snapshot (askBooksAgain).
+const RECOVERY_RETRY_MS = [3000, 15000];
 const gzipAsync = promisify(gzip), gunzipAsync = promisify(gunzip);
 /** Give the event loop one turn (timers, I/O, the bridge heartbeat) between steps of long synchronous work. */
 export const yieldTurn = () => new Promise(resolve => setImmediate(resolve));
@@ -307,6 +309,7 @@ export class DeskService {
     for (const t of this.timers) clearInterval(t);
     for (const t of this.recoveryChecks?.values() || []) clearTimeout(t);
     this.recoveryChecks?.clear();
+    for (const name of [...(this.bookRetries?.keys() || [])]) this.cancelBookRetries(name);
     this.stallWatch.stop();
     // Every step runs even when an earlier one fails; the failures are logged and reported together at the end.
     // The report says what each step actually did; it is returned (clean stop) or attached to the error
@@ -617,6 +620,7 @@ export class DeskService {
     const ended = !mdRelogin && (state !== 'reconnecting' || !this.sources.get(name)?.child);
     const gone = ['stopped', 'error', 'unavailable'].includes(state) || (state === 'reconnecting' && !this.sources.get(name)?.child);
     const mdLost = mdRelogin || (state === 'reconnecting' && detail === 'market-data'); // a newer outage: the pending count would describe it, not the re-subscription
+    if (gone || mdLost) this.cancelBookRetries(name); // the next "resubscribed" arms them again
     if ((gone || mdLost) && this.recoveryChecks?.has(name)) { clearTimeout(this.recoveryChecks.get(name)); this.recoveryChecks.delete(name); } // its markets are no longer subscribed: no count to give
     if (mdRelogin || (!historyOnly && (state === 'stopped' || state === 'error' || state === 'reconnecting' || state === 'unavailable'))) {
       // Every book waits for a new image. Only when the bridge process has ended (`ended`; not the bridge's own reconnect
@@ -644,6 +648,33 @@ export class DeskService {
     clearTimeout(checks.get(name));
     const timer = setTimeout(() => { checks.delete(name); console.log(this.recoveryLine(name)); }, this.recoveryCheckMs ?? RECOVERY_CHECK_MS);
     timer.unref?.(); checks.set(name, timer);
+    this.cancelBookRetries(name);
+    this.bookRetries.set(name, (this.recoveryRetryMs ?? RECOVERY_RETRY_MS).map(ms => { const t = setTimeout(() => this.askBooksAgain(name, ms), ms); t.unref?.(); return t; }));
+  }
+  cancelBookRetries(name) { const all = this.bookRetries ??= new Map(); for (const t of all.get(name) || []) clearTimeout(t); all.delete(name); }
+  /**
+   * RECOVERY_RETRY_MS after "resubscribed": every live market of the source whose price book or order book is still not ready
+   * is asked for again (the bridge's `rebuild`: a snapshot request only, nothing is un-subscribed), with one server.log line
+   * naming them. The recorded re-logins of November 7 and 11, 2026 (ES, NQ, 6S, ESH7, 6E, M2K read line by line): the bridge's
+   * order-book request went unanswered for each market it re-subscribed before the SDK's own recovery snapshot for that
+   * market had come back (no error, no rebuild end), and was answered for each market it reached after — so the book stayed
+   * "rebuilding" until Disconnect → Connect (ES for 7.5 hours on November 11). Whether a later request is answered in the
+   * same process is not yet seen live: the "asked again" line followed by the 60 s line is that evidence. Bounded: one request per waiting market per step, none once the books are ready, the bridge
+   * process has ended, a newer outage began or the desk is stopping.
+   */
+  askBooksAgain(name, ms) {
+    const source = this.sources.get(name), status = this.sourceStatus[name];
+    if (this.stopping || !source?.child || !['connected', 'degraded'].includes(status?.state)) return;
+    const asked = [];
+    for (const m of this.markets.values()) {
+      if (m.source !== name || !m.subscribed || String(m.id).startsWith('replay-')) continue;
+      const price = m.depth && m.book.state !== 'ready' && m.bookRefused == null; // a refused price book is not asked for again
+      const orders = !status.aggregated && m.wantMbo && m.mbo.state !== 'ready';
+      if (!price && !orders) continue;
+      const { exchange, symbol } = splitKey(m.key);
+      if (source.send({ op: 'rebuild', id: this.nextRequest++, ex: exchange, sym: symbol }) !== false) asked.push(m.key + ' (' + [price && 'price book', orders && 'order book'].filter(Boolean).join(', ') + ')');
+    }
+    if (asked.length) console.log('[desk] ' + name + ' ' + Math.round(ms / 100) / 10 + ' s after resubscribed: asked again for ' + asked.join(', '));
   }
   recoveryLine(name) {
     const live = [...this.markets.values()].filter(m => m.source === name && m.subscribed && !String(m.id).startsWith('replay-'));

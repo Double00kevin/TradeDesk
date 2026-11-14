@@ -6,13 +6,13 @@ Rewrite this page in place. Keep it under 700 words. Claude trims it at the end 
 
 - **Process reset (Kevin, 2026-11-09).** All the code was kept; no project restart.
 - **The desk runs live.** Rithmic (ES/NQ) and Schwab both connect. Not yet proven for daily use: a full session without trouble, live-data correctness, recovery after a restart, and the Schwab book merge.
+- **Rithmic re-login (2026-11-14).** After a drop, some order-by-order books stayed "rebuilding" (ES 7.5 h, Nov 11). The desk now re-asks for missing books (3 s, 15 s). Unproven live: `server.log` should show "asked again for", then "order books ready 13/13"; else Disconnect → Connect.
 - **Kevin's chores** (Claude reminds him, never does them): Schwab login every 7 days (`TradeDesk.cmd schwab-login`); R|Trader Pro running and logged in with Allow Plug-ins. Auto-start is off; Kevin starts the desk himself.
 - **Built:** charts, 14 drawing tools, studies, footprint, DOM, heatmap, MBO, tape, TPO, GEX levels, watchlist, correlation, replay and recording, alerts, backtest, journal, nine watch panels (Regime, Anchors, Internals, Fear, Futures, Sectors, Themes, Macro, Mega-caps), and Filings, Halts, News and Calendar panels.
-- **Cleaned out 2026-11-10:** old scanner panel, acceptance robot, Python engine. Kept: `schwab-movers`, `schwab-screener`.
 - **Code map.** The desk is `desk.html`, `src/desk/`, `src/core/`, `server/desk/`, `scripts/desk/` and the Rithmic connector in `scripts/rithmic_bridge/`. The files directly in `src/` (including `src/main.ts`, `src/workspace.ts`, `src/desk.ts`) and the pages `index.html`, `workspace*.html`, `proof*.html` are the **older pre-desk app**: never put desk features there. `server/hub.mjs` hosts both.
 - **Left in place on purpose (Kevin):** the pre-desk app (26 test files and the shared server depend on it), the early Rithmic test folders, the benchmark scripts.
 - **Old wording in feature docs is history, not rules** ("acceptance", checklist rows like F08.06). The only rules are in [CLAUDE.md](CLAUDE.md).
-- **Rule checks (2026-11-10).** `scripts/ci/check-rules.mjs` runs in the full check, for docs-only changes, and by itself before every commit and push: no order code, server local only, secrets out of git, word caps, no new pages. Lists: `scripts/ci/rules.json`; changing one needs Kevin’s OK. A new feature doc or top-level file must be added there.
+- **Rule checks.** `scripts/ci/check-rules.mjs` runs before every commit and push; its lists are in `scripts/ci/rules.json` (changing one needs Kevin’s OK). A new feature doc or top-level file must be added there.
 
 ## Schwab data (live-tested; full findings at the end of [the Schwab reference](docs/SCHWAB_TRADER_API_REFERENCE.md#live-test-findings))
 

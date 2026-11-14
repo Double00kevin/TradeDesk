@@ -40,13 +40,13 @@ const D = (key, op, id, us, cb) => ['D', key, op, 'B', 100, 4, id, 'p' + id, nul
 const DE = key => ['DE', key, 0];
 const books = m => m.book.state + '/' + m.mbo.state;
 
-async function deskWithBridge(t) {
+async function deskWithBridge(t, retryMs = []) { // retryMs: when the hub asks again for books still not ready (none in the older tests)
   const runtime = await mkdtemp(join(tmpdir(), 'td-relogin-books-'));
   const configPath = join(runtime, 'public-fixture.config'); await writeFile(configPath, 'DomainName=offline-fixture');
   const children = [], logged = [], log = console.log;
   const desk = new DeskService({ runtime, bridgeExe: 'unused.exe', bridgeConfig: configPath, bridgeOptions: { ready: async () => true, allowNonWindows: true, restartDelays: [10],
     launch: () => { const c = fakeBridge(); children.push(c); return c; } } });
-  desk.recoveryCheckMs = 60;
+  desk.recoveryCheckMs = 60; desk.recoveryRetryMs = retryMs;
   console.log = (...a) => logged.push(a.join(' '));
   t.after(async () => { console.log = log; await desk.stop(); await rm(runtime, { recursive: true, force: true }); });
   await desk.connect('rithmic');
@@ -57,7 +57,7 @@ async function deskWithBridge(t) {
   for (const k of ['CME:ESZ6', 'CME:6SZ6']) { b.say(QI(k, T0)); b.say(D(k, 'I', 1, T0, 'I')); b.say(DE(k)); }
   await tick();
   assert.deepEqual([books(es), books(sf)], ['ready/ready', 'ready/ready']);
-  return { desk, es, sf, b, logged, recovery: () => logged.filter(l => / after resubscribed: /.test(l)) };
+  return { desk, es, sf, b, logged, recovery: () => logged.filter(l => / after resubscribed: price books /.test(l)) };
 }
 
 test('a market-data re-login in the same bridge: books emptied at the outage, restored only by the images "resubscribed" brings; a book without its image stays not ready', async t => {
@@ -169,4 +169,59 @@ test('the 60 s check: a newer market-data outage drops the pending count (it wou
   b.say(['S', 'reconnecting', 'disconnect', 'history']); b.say(['S', 'connected', 'resubscribed', 'books-rebuilding']); await tick();
   b.say(['S', 'reconnecting', 'disconnect', 'history']); await tick();
   assert.equal(desk.recoveryChecks.size, 1, 'a history-only outage leaves it');
+});
+
+// November 14, 2026: the recordings of November 7 and 11 show the bridge's order-book request unanswered for the markets it
+// re-subscribed too soon after the re-login (ES on November 11, "rebuilding" from 08:40 to the 16:11 CT restart). The hub now
+// asks again, a bounded number of times, for the books that are still not ready (DeskService.askBooksAgain).
+const outage = b => { b.say(['S', 'reconnecting', 'disconnect', 'market-data']); b.say(['S', 'connected', 'relogin', 'market-data']); b.say(['S', 'connected', 'resubscribed', 'books-rebuilding']); };
+const rebuilds = b => b.sent.filter(x => x.startsWith('rebuild:'));
+const askedLines = logged => logged.filter(l => /asked again for/.test(l));
+
+test('a book still not ready after "resubscribed" is asked for again, only that one, and its late snapshot completes it', async t => {
+  const { es, sf, b, logged, recovery } = await deskWithBridge(t, [40, 120]);
+  b.sent.length = 0; outage(b);
+  // ES gets both snapshots; 6S only its price snapshot and live orders (the recorded shape).
+  b.say(QI('CME:ESZ6', T0 + 2)); b.say(D('CME:ESZ6', 'I', 2, T0 + 2, 'I')); b.say(DE('CME:ESZ6'));
+  b.say(QI('CME:6SZ6', T0 + 2)); b.say(D('CME:6SZ6', 'N', 3, T0 + 3, 'U'));
+  await tick();
+  assert.deepEqual(rebuilds(b), [], 'nothing is asked again before the first step');
+  for (let i = 0; i < 20 && !rebuilds(b).length; i++) await tick();
+  assert.deepEqual(rebuilds(b), ['rebuild:6SZ6'], 'only the market whose order book is not ready');
+  assert.deepEqual(askedLines(logged), ['[desk] rithmic 0 s after resubscribed: asked again for CME:6SZ6 (order book)']);
+  assert.equal(books(sf), 'ready/rebuilding');
+  b.say(D('CME:6SZ6', 'I', 9, T0 + 4, 'I')); b.say(DE('CME:6SZ6')); await tick();
+  assert.equal(books(sf), 'ready/ready', 'the answer to the second request completes the book');
+  for (let i = 0; i < 20 && !recovery().length; i++) await tick();
+  for (let i = 0; i < 6; i++) await tick(); // past the second step
+  assert.deepEqual(rebuilds(b), ['rebuild:6SZ6'], 'nothing more once every book is ready');
+  assert.deepEqual(recovery(), ['[desk] rithmic 0 s after resubscribed: price books ready 2/2; order books ready 2/2']);
+  assert.equal(books(es), 'ready/ready');
+});
+
+test('asking again is bounded: one request per waiting market per step, then none', async t => {
+  const { es, sf, b, logged } = await deskWithBridge(t, [20, 40]);
+  b.sent.length = 0; outage(b);
+  b.say(QI('CME:ESZ6', T0 + 2)); // ES: price snapshot only; 6S: nothing
+  for (let i = 0; i < 12; i++) await tick();
+  assert.deepEqual(rebuilds(b), ['rebuild:ESZ6', 'rebuild:6SZ6', 'rebuild:ESZ6', 'rebuild:6SZ6'], 'two steps, then no more');
+  assert.equal(askedLines(logged)[0], '[desk] rithmic 0 s after resubscribed: asked again for CME:ESZ6 (order book), CME:6SZ6 (price book, order book)');
+  assert.deepEqual([books(es), books(sf)], ['ready/empty', 'empty/empty'], 'a book without its snapshot is never shown ready');
+});
+
+test('nothing is asked again after a newer outage, once the bridge process has ended, or after the desk stop began', async t => {
+  const { desk, b } = await deskWithBridge(t, [40]);
+  b.sent.length = 0; outage(b); await tick();
+  b.say(['S', 'reconnecting', 'disconnect', 'market-data']); // a newer outage: its own "resubscribed" arms the steps again
+  for (let i = 0; i < 6; i++) await tick();
+  assert.deepEqual(rebuilds(b), [], 'dropped at the newer outage');
+  b.say(['S', 'connected', 'relogin', 'market-data']); b.say(['S', 'connected', 'resubscribed', 'books-rebuilding']); await tick();
+  desk.stopping = true;
+  for (let i = 0; i < 6; i++) await tick();
+  assert.deepEqual(rebuilds(b), [], 'none after the stop began');
+  desk.stopping = false;
+  b.say(['S', 'connected', 'resubscribed', 'books-rebuilding']); await tick();
+  b.emit('exit', 10); // the process is gone: its markets are subscribed again by the next one
+  for (let i = 0; i < 6; i++) await tick();
+  assert.deepEqual(rebuilds(b), [], 'none once the bridge process has ended');
 });
