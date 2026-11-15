@@ -28,6 +28,7 @@ import { AlpacaNews, readAlpacaKeys } from './alpaca-news.mjs';
 import { ALPACA_FEED } from '../../src/core/news.mjs';
 import { CalendarReader } from './events-calendar.mjs';
 import { StockCardReader, CARD_SYMBOL } from './stock-card.mjs';
+import { SchwabAccountReader } from './schwab-account.mjs';
 import { normaliseCatalystSettings, publicCatalystSettings } from '../../src/core/catalysts.mjs';
 import { BREADTH_DEFAULTS, normaliseBreadthSettings } from '../../src/core/breadth.mjs';
 import { SECTOR_DEFAULTS, THEME_DEFAULTS, normaliseFunds } from '../../src/core/rotation.mjs';
@@ -240,6 +241,8 @@ export class DeskService {
     this.eventsCalendar = new CalendarReader({ settings: () => this.settings.catalysts, instruments: () => this.settings.instruments, megacaps: () => normaliseFunds(this.settings.breadth?.megacaps, MEGA_DEFAULTS).map(f => f.symbol) });
     // Stock card panel: one stock's quote, company numbers and minute bars from Schwab, read only while a card shows it (stock-card.mjs).
     this.stockCards = new StockCardReader({ api: () => this.sources.get('schwab').api, connected: () => this.sourceStatus.schwab?.state === 'connected' });
+    // Schwab positions and executed trades, read-only, only while the AI wingman's summary asks (schwab-account.mjs). No balances, no account numbers.
+    this.schwabAccount = new SchwabAccountReader({ api: () => this.sources.get('schwab').api, connected: () => this.sourceStatus.schwab?.state === 'connected' });
     this.bookMakers = new BookMakers(); // per live market, the maker lists of its latest book image (Schwab books; DOM and snapshot API detail, never engine state)
     this.patterns = new PatternStore(runtime);
     this.isSource = sourceChecker(this); // built-in and registered adapter sources (DEFINITIONS B5)
@@ -336,6 +339,7 @@ export class DeskService {
     await step('headlines reader stop', () => { this.alpaca?.stop(); this.news.stop(); });
     await step('events calendar reader stop', () => this.eventsCalendar.stop());
     await step('stock card reader stop', () => this.stockCards.stop());
+    await step('schwab account reader stop', () => this.schwabAccount.stop());
     await step('verified reads save', () => this.saveVerifiedReads());
     for (const [name, s] of this.sources) {
       await step('source ' + name + ' stop', async () => {

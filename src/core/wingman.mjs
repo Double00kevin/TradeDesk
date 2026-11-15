@@ -75,14 +75,17 @@ function instrumentOf(e, table) {
 /**
  * Closed trades from fills: flat-to-flat round trips per symbol, a reversing fill split, corrected fills left out. The
  * same rule as the journal panel (src/desk/journal.ts roundTrips; a test holds the two together). Accounts keep trades
- * apart but are never in the result. Returns { trips, open: [{ symbol, qty }] } (open = fills not yet closed).
+ * apart but are never in the result. Returns { trips, open: [{ symbol, qty }], orphans } (open = fills not yet closed).
+ * A fill marked `closing` (Schwab says it closes a position) never opens one: what it closes beyond the fills given is an
+ * orphan ({ symbol, qty, time }: the position was opened before the first fill here), with no result worked out.
  */
 export function closedTrips(executions, table = {}) {
-  const open = new Map(), trips = [];
+  const open = new Map(), trips = [], orphans = [];
   for (const e of executions || []) {
     if (!e || e.status === 'superseded') continue;
     const key = (e.account || '') + '|' + e.symbol; let st = open.get(key), qty = e.qty, comm = e.commission ?? 0;
     while (qty > 0) {
+      if ((!st || st.pos === 0) && e.closing) { orphans.push({ symbol: e.symbol, qty, time: e.time }); break; }
       if (!st || st.pos === 0) { st = { pos: 0, buys: 0, sells: 0, buyQty: 0, sellQty: 0, entryTime: e.time, direction: e.side, commission: 0, commissionUnknown: false, fills: 0, maxQty: 0, symbol: e.symbol }; open.set(key, st); }
       if (e.commission == null) st.commissionUnknown = true;
       const closing = Math.sign(st.pos) === -e.side ? Math.min(qty, Math.abs(st.pos)) : qty;
@@ -99,7 +102,7 @@ export function closedTrips(executions, table = {}) {
       }
     }
   }
-  return { trips, open: [...open.values()].filter(s => s.pos !== 0).map(s => ({ symbol: s.symbol, qty: s.pos })) };
+  return { trips, open: [...open.values()].filter(s => s.pos !== 0).map(s => ({ symbol: s.symbol, qty: s.pos })), orphans };
 }
 /**
  * One Central day's closed trades against the daily stop (Kevin: -$500, closed trades only; an open loser does not count).
@@ -130,10 +133,10 @@ export function isXPost(story) {
 
 /**
  * A desk-built value made safe and small for a reply: finite numbers (8 significant figures), booleans, null, text
- * without control characters cut to `text` characters, lists cut to `list` items, at most `depth` levels. Keys named in
+ * without control characters cut to `text` characters (600 unless told), lists cut to `list` items, at most `depth` levels. Keys named in
  * `omit` are left out wherever they appear.
  */
-export function tidy(value, { text = 240, list = 60, depth = 8, omit = [] } = {}) {
+export function tidy(value, { text = 600, list = 60, depth = 8, omit = [] } = {}) {
   const drop = new Set(omit);
   const go = (v, d) => {
     if (v == null) return null;
@@ -149,3 +152,55 @@ export function tidy(value, { text = 240, list = 60, depth = 8, omit = [] } = {}
 }
 /** Runs of eight or more digits standing alone (the shape of an account number) are never passed on from a text. */
 export const withoutLongNumbers = text => String(text ?? '').replace(/(?<![\w.-])\d{8,}(?![\w-])/g, '[number withheld]');
+
+// ---- Schwab positions and executed trades (Kevin, 2026-11-15) ---------------------------------------------------------
+// The shapes are Schwab's real replies, sampled on 2026-11-15 with every value hidden (field names and types only):
+//   accounts   [{ securitiesAccount: { type, accountNumber, positions?: [{ longQuantity, shortQuantity, averagePrice, instrument: { assetType, symbol } }], …balances }, aggregatedBalance }]
+//              `positions` is absent when an account holds none.
+//   trades     newest first: [{ activityId, time "2026-11-13T19:39:15+0000", type TRADE, status VALID, orderId (shared by an order's partial fills), netAmount,
+//              transferItems: [ one security item { instrument { assetType EQUITY | COLLECTIVE_INVESTMENT | FUTURE, symbol, quoteSymbol?, rootSymbol? }, amount (signed: + bought, − sold), price, cost, positionEffect OPENING | CLOSING },
+//                               fee items { instrument { assetType CURRENCY }, cost, feeType COMMISSION | SEC_FEE | TAF_FEE | … }, cash items with no feeType ] }]
+//              A future's item carries no multiplier.
+// Nothing but what these functions return leaves the reader: no balance, no account number, no order id.
+
+const STOCK_TYPES = new Set(['EQUITY', 'COLLECTIVE_INVESTMENT']);
+/** A Schwab asset type as the desk's three classes: stocks (and funds), futures, other. */
+export const assetClass = type => (STOCK_TYPES.has(type) ? 'stock' : type === 'FUTURE' ? 'future' : 'other');
+const finite = v => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+const tickerOf = ins => { const s = String(ins?.quoteSymbol || ins?.symbol || '').trim().toUpperCase(); return /^[A-Z0-9.\/\- :]{1,24}$/.test(s) ? s : null; };
+/** Schwab's time text ("…+0000") as a moment. */
+export const schwabTime = text => { const t = Date.parse(String(text || '').replace(/([+-]\d{2})(\d{2})$/, '$1:$2')); return Number.isFinite(t) ? t : null; };
+
+/** Open positions from the accounts reply: symbol, kind, signed quantity and average price. Cash sweeps and anything with no quantity are left out. */
+export function schwabPositions(accounts) {
+  const out = [];
+  for (const a of Array.isArray(accounts) ? accounts : []) for (const p of a?.securitiesAccount?.positions || []) {
+    const type = p?.instrument?.assetType, symbol = tickerOf(p?.instrument), quantity = (finite(p.longQuantity) || 0) - (finite(p.shortQuantity) || 0);
+    if (!symbol || type === 'CASH_EQUIVALENT' || quantity === 0) continue;
+    out.push({ symbol, kind: assetClass(type), quantity, averagePrice: finite(p.averagePrice) });
+  }
+  return out.sort((x, y) => x.symbol.localeCompare(y.symbol));
+}
+/**
+ * Fills from one account's trades reply, oldest first. `tag` keeps accounts apart while trades are paired and is never
+ * shown. A future's multiplier comes from the desk's product list; when the product is not listed it is worked from the
+ * fill itself (cost ÷ quantity ÷ price), and is unknown (null) when that is not a clean number.
+ */
+export function schwabFills(trades, tag = '') {
+  const out = [];
+  for (const t of Array.isArray(trades) ? trades : []) {
+    if (t?.type !== 'TRADE' || (t.status && t.status !== 'VALID')) continue;
+    const items = Array.isArray(t.transferItems) ? t.transferItems : [], sec = items.find(x => x?.instrument && x.instrument.assetType !== 'CURRENCY' && finite(x.amount) && x.amount !== 0 && finite(x.price) != null);
+    const time = schwabTime(t.time), symbol = tickerOf(sec?.instrument);
+    if (!sec || time == null || !symbol) continue;
+    const kind = assetClass(sec.instrument.assetType), qty = Math.abs(sec.amount), fees = items.filter(x => x?.feeType && finite(x.cost) != null);
+    let multiplier = kind === 'stock' ? 1 : null;
+    if (kind === 'future') {
+      const root = String(sec.instrument.rootSymbol || '').replace(/^\//, ''), listed = PRODUCTS[root]?.pointValue, worked = finite(sec.cost) && sec.price > 0 ? Math.abs(sec.cost) / qty / sec.price : null;
+      multiplier = listed > 0 ? listed : worked > 0 && Math.abs(worked - Math.round(worked * 100) / 100) < 1e-6 ? Math.round(worked * 100) / 100 : null;
+    }
+    out.push({ id: String(t.activityId ?? ''), time, symbol, kind, side: sec.amount > 0 ? 1 : -1, qty, price: sec.price, commission: fees.reduce((n, x) => n + Math.abs(x.cost), 0), closing: sec.positionEffect === 'CLOSING', opening: sec.positionEffect === 'OPENING',
+      ...(multiplier ? { multiplier, currency: 'USD' } : {}), account: tag });
+  }
+  return out.sort((a, b) => a.time - b.time || a.id.localeCompare(b.id));
+}

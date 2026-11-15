@@ -14,6 +14,10 @@ const capPages = () => Object.keys(rules.wordCaps).map(p => file(p, 'short page'
 test('no order code: catches Schwab and Rithmic order calls, in any code file', () => {
   const samples = [
     j('fetch(base + "/trader/v1/', 'accounts/" + hash + "/', 'orders")'),
+    j('fetch(base + `/trader/v1/', 'accounts/${hash}/', 'orders`)'),
+    j('api.post("/trader/v1/', 'accounts/" + hash + "/preview', 'Order")'),
+    j('api.get("/trader/v1/', 'orders")'),
+    j('const path = "/', 'orders"; api.get(base + "/trader/v1/accounts/" + hash + path)'),
     j('const body = { order', 'LegCollection: [] }'),
     j('engine.send', 'Order(params);'),
     j('engine.cancel', 'AllOrders(account);'),
@@ -26,7 +30,9 @@ test('no order code: catches Schwab and Rithmic order calls, in any code file', 
 });
 
 test('no order code: ordinary desk wording passes', () => {
-  const fine = 'order book; market-by-order; order flow; resting orders; depth/orders; sortOrder; zOrder; orderBy(); const orders = book.orders; /trader/v1/userPreference; /marketdata/v1/quotes';
+  const fine = 'order book; market-by-order; order flow; resting orders; depth/orders; sortOrder; zOrder; orderBy(); const orders = book.orders; /trader/v1/userPreference; /marketdata/v1/quotes; ' +
+    // Reading positions and executed trades is allowed (Kevin, 2026-11-15); every order address above still is not.
+    'get("/trader/v1/accounts/accountNumbers"); get("/trader/v1/accounts", { fields: "positions" }); get("/trader/v1/accounts/" + hash + "/transactions")';
   assert.deepEqual(checkOrders([file('src/desk/dom.ts', fine)], rules), []);
 });
 

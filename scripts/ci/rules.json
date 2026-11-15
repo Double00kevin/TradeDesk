@@ -28,8 +28,9 @@
   "orders": {
     "about": "Things code needs in order to place, change or cancel an order at Schwab or Rithmic. Checked in every file except .md pages and archive/.",
     "patterns": [
-      { "name": "Schwab account or order address", "re": "/trader/v1/(?!userPreference\\b)[A-Za-z]" },
+      { "name": "Schwab trading address (only userPreference and the read-only account addresses are allowed; Kevin, 2026-11-15)", "re": "/trader/v1/(?!userPreference\\b|accounts\\b)[A-Za-z]" },
       { "name": "Schwab order address", "re": "accounts/[^\\s'\"`]*/orders\\b" },
+      { "name": "Schwab order address", "re": "[\"'`}]/orders\\b" },
       { "name": "Schwab order body", "re": "\\b(orderLegCollection|orderStrategyType|previewOrder)\\b" },
       { "name": "order call", "re": "\\b(send|submit|place|modify|cancel|replace)(All)?[A-Za-z]*Orders?(List)?\\b" },
       { "name": "order call", "re": "\\b(send|submit|place|modify|cancel|replace)_[a-z_]*orders?\\b", "flags": "i" },

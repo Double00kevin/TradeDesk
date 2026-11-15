@@ -45,7 +45,7 @@ export const TOOLS = [
   tool('desk_calendar', 'Calendar', 'US economic releases (today, the next high-importance one, the next eight days) and companies reporting earnings on the next three business days.'),
   tool('desk_prep', 'Prep notes', 'Kevin\'s saved preps: the prior session\'s levels, his bias, key levels and plan notes.'),
   tool('desk_journal', 'Journal', 'Closed trades and results from the journal (imported fills): recent trades, results by day, totals. No account numbers.'),
-  tool('desk_positions', 'Positions', 'Schwab positions and today\'s fills. Not read by the desk yet: this says so plainly.'),
+  tool('desk_positions', 'Positions and fills', 'Open Schwab positions (symbol, quantity, average price), the fills of today, the closed trades of today and the closed-trade result for stocks against the daily stop in the rules file. No balances and no account numbers.'),
   tool('share_size', 'Share size', 'Kevin\'s share-size rule for a long stock trade, worked from the risk in his rules file: shares = risk / stop distance (rounded down), the position cap, and the 2:1 target price. Arithmetic only, not advice.', { type: 'object', properties: { entry: { type: 'number', description: 'Entry price' }, stop: { type: 'number', description: 'Stop price, below the entry' } }, required: ['entry', 'stop'], additionalProperties: false }),
 ];
 

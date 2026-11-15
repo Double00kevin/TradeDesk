@@ -21,10 +21,11 @@ import { READING_RULES, closedTrips, ctDay, ctText, dayResult, isXPost, parseRul
 import { PREP_KEY } from '../../src/core/prep.mjs';
 import { CARD_SYMBOL } from './stock-card.mjs';
 import { readJournal, journalPath } from './journal-store.mjs';
+import { ACCOUNT_LIMITS } from './schwab-account.mjs';
 
 export const VIEWS = Object.freeze(['rules', 'watch', 'stock', 'catalysts', 'news', 'calendar', 'prep', 'journal', 'positions', 'size']);
 export const VIEW_LIMITS = Object.freeze({ leaseMs: 180e3, sweepMs: 15e3, aiCards: 2, filings: 40, halts: 60, headlinesMine: 30, headlines: 40, headlinesMacro: 20, headlinesSymbol: 60, title: 240,
-  events: 80, eventDays: 8, earnings: 60, earningsDays: 3, preps: 12, prepNotes: 4000, trades: 40, days: 20, rulesText: 24000 });
+  events: 80, eventDays: 8, earnings: 60, earningsDays: 3, preps: 12, prepNotes: 4000, trades: 40, fills: 60, days: 20, rulesText: 24000 });
 export const RULES_FILE = 'kevin-rules.md';
 const PRICE = /^\d{1,6}(\.\d{1,4})?$/, DAY = 86400e3;
 const iso = t => (t == null ? null : new Date(t).toISOString());
@@ -294,9 +295,35 @@ export class WingmanViews {
       warnings: ['The journal holds only what was imported (the evening file). Trades made since the last import are not in it, so "today" here is not a live figure and cannot show whether the daily stop has been reached right now.', fills.length ? null : 'The journal has no fills.'] }) };
   }
 
-  /** Schwab positions and today's fills: not read by the desk yet. Said plainly, so an AI says it cannot see them. */
+  /**
+   * Schwab positions, today's fills and the day's closed result (schwab-account.mjs), read while a view watches. Only
+   * symbol, kind, quantity, average price, fills and closed trades: no balance, no account number, no order id.
+   */
   async positionsView(now) {
-    return { positions: section(now, 'unavailable', null, 'schwab-account-read-not-built', { warnings: ['The desk does not read Schwab positions or today\'s fills yet. Open positions, average prices and today\'s live closed-trade result against the daily stop cannot be seen here. The journal view has past imported trades only.'] }) };
+    const r = this.desk.schwabAccount;
+    if (!r) { const off = { warnings: ['This desk has no Schwab account reader.'] }; return { positions: section(now, 'unavailable', null, 'no-account-reader', off), fills: section(now, 'unavailable', null, 'no-account-reader', off) }; }
+    this.hold('schwab-account', c => r.add(c), c => r.remove(c));
+    const rules = (await this.rulesFile().catch(() => null))?.figures || null, s = r.snapshot(rules?.dailyStop ?? null), stale = t => now - t > ACCOUNT_LIMITS.staleMs;
+    const judge = (at, note, has) => !has ? (note ? ['unavailable', 'schwab-not-answering'] : ['warming', 'reader-starting']) : note || stale(at) ? ['stale', note ? 'schwab-not-answering' : 'read-older-than-limit'] : ['ok', null];
+    const p = s.positions, [pState, pReason] = judge(p.at, p.note, p.rows != null);
+    const positions = section(now, pState, p.rows == null ? null : tidy({ rows: p.rows, count: p.rows.length, accountsRead: s.accounts,
+      meaning: 'open positions in every linked Schwab account, added together by nothing: one row per position. quantity is signed (negative = short); averagePrice is Schwab\'s average cost per share or contract. No balances and no account numbers are read into this summary.' }, { list: 80 }),
+    pReason, { dataTimeMs: p.at, warnings: [p.note ? 'Schwab: ' + p.note + '.' : null, p.rows != null && !p.note && stale(p.at) ? 'Positions were last read at ' + ctText(p.at) + '.' : null, pState === 'warming' ? 'Positions were not being read. The desk has started; ask again in a few seconds.' : null] });
+    const t = s.trades, [tState, tReason] = judge(t.at, t.note, t.read);
+    const trade = x => ({ symbol: x.symbol, kind: x.kind, direction: x.direction > 0 ? 'long' : 'short', qty: x.qty, entry: x.entry, exit: x.exit, ...at('entry', x.entryTime), ...at('exit', x.exitTime), points: x.points, result: x.pnl, fees: x.commission, net: x.net });
+    const fill = x => ({ ...at('at', x.time), symbol: x.symbol, kind: x.kind, side: x.side > 0 ? 'buy' : 'sell', qty: x.qty, price: x.price, fees: x.commission, effect: x.closing ? 'closing' : x.opening ? 'opening' : null });
+    const warnings = [t.note ? 'Schwab: ' + t.note + '.' : null, t.read && !t.note && stale(t.at) ? 'Fills were last read at ' + ctText(t.at) + '.' : null, tState === 'warming' ? 'Fills were not being read. The desk has started; ask again in a few seconds.' : null];
+    if (t.read) {
+      if (rules?.dailyStop == null) warnings.push('The rules file does not state the daily stop (not written yet): the result is given with no limit beside it.');
+      else if (t.stocks.stopReached) warnings.push('Stocks: today\'s closed trades are at or past the daily stop in the rules file (' + t.stocks.dailyStop + ').');
+      if (t.orphansToday.length) warnings.push('Not in the result: ' + t.orphansToday.length + ' closing fill(s) today (' + [...new Set(t.orphansToday.map(o => o.symbol))].slice(0, 8).join(', ') + ') closed a position opened more than ' + s.windowDays + ' days ago, so its cost is not known here.');
+      if (t.stocks.notPriced + t.futures.notPriced + t.other > 0) warnings.push('Some closed trades have no dollar result here (a multiplier the desk does not know, or a kind that is neither a stock nor a future).');
+      if (t.futures.closedTrades) warnings.push('The daily stop in the rules file is written under Stocks: futures results are shown apart and are not counted against it.');
+    }
+    const fills = section(now, tState, !t.read ? null : tidy({ dayCT: t.day, stocksToday: t.stocks, futuresToday: t.futures, closedTrades: t.closed.slice(-VIEW_LIMITS.trades).reverse().map(trade), fills: t.fills.slice(-VIEW_LIMITS.fills).reverse().map(fill), fillsToday: t.fills.length,
+      meaning: 'today is the Central calendar day. Fills are Schwab\'s executed trades, newest first. Closed trades are worked out flat to flat from the last ' + s.windowDays + ' days of fills, so a position opened earlier this week is paired correctly. The result counts closed trades only: an open losing position is not in it (Kevin\'s rule). stopReached and roomLeft compare the stocks result with the daily stop in his rules file.' }, { list: VIEW_LIMITS.fills }),
+    tReason, { dataTimeMs: t.at, warnings, truncated: t.read && (t.fills.length > VIEW_LIMITS.fills || t.closed.length > VIEW_LIMITS.trades) });
+    return { positions, fills };
   }
 }
 

@@ -138,7 +138,7 @@ Invoke-RestMethod 'http://127.0.0.1:8740/api/desk/snapshot?view=watch' | Convert
 | `calendar` | none | `economic` (today, the next high-importance release, eight days ahead), `earnings` (three business days) |
 | `prep` | none | `prep`: saved preps (prior-session levels as saved, bias, key levels, notes) from the browser's mirrored copy |
 | `journal` | none | `journal`: closed trades from the imported fills, results by Central day, totals |
-| `positions` | none | `positions`: always `unavailable` (`schwab-account-read-not-built`); the desk does not read Schwab accounts |
+| `positions` | none | `positions`: open Schwab positions (symbol, kind, signed quantity, average price). `fills`: today's fills (Central day), today's closed trades, and the closed result for stocks against the daily stop in the rules file (`stocksToday`), futures apart (`futuresToday`) |
 | `size` | `entry`, `stop` | `shareSize`: shares = risk ÷ stop distance, rounded down; the position cap (and a warning when it applies); the target price |
 
 Anything else is 400 `invalid-query` (`unknown-view`, `unknown-parameter`, `repeated-parameter`, `malformed-symbol`,
@@ -161,7 +161,17 @@ it never makes a request of its own, costs nothing extra while the panel is open
 first read of a sleeping reader answers `warming`, or `stale` with reason `reader-was-idle` and the time of what it
 holds; a read a few seconds later is current. `stock` with a `symbol` reads at most 2 cards of its own, inside the
 reader's limit of 6 (`card-limit` when panels hold all six). `rules`, `prep`, `journal` and `size` read local files
-(again only when the file changed); `positions` reads nothing.
+(again only when the file changed).
+
+**Schwab positions and fills** (`server/desk/schwab-account.mjs`; Kevin's OK 2026-11-15). Three read-only GETs, only
+while a view watches: the accounts' path ids once a day, positions every 15 s, each account's executed trades of the
+last 10 days every 30 s (about 10 of the desk's 110 Schwab requests a minute). Closed trades are paired flat to flat
+across those 10 days, so a position opened earlier in the week pairs with today's close; a closing fill never opens a
+trade, and one that closes an older position is set aside and named in a warning. The result counts closed trades only
+(an open loser is not in it), stocks against the daily stop, futures apart. Kept: symbol, kind, quantity, average
+price, fills, closed trades. Never kept or sent: balances, account numbers, path ids, order ids. Stale after 90 s
+without a good read. The rule check (`scripts/ci/rules.json`) allows these account reads and still fails on every
+order address.
 
 **Never in a reply:** balances, account numbers, the file names of journal imports, the SEC contact address, keys or
 tokens, headline links, and any headline that is or came through an X post (`excludedXPosts` counts them). In the rules

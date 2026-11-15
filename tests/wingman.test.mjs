@@ -326,7 +326,7 @@ test('rules, share size, prep, journal and positions: files read as they are, wi
     assert.match(j.warnings[0], /not a live figure/); assert.equal(/123456789|AccountStatement|Statement-|account/i.test(all), false, 'no account number, no file name');
     await writeFile(join(desk, 'journal.json'), '{ not json'); assert.equal((await views.build('journal')).sections.journal.reason, 'journal-unreadable');
 
-    const pos = (await views.build('positions')).sections.positions; assert.deepEqual([pos.state, pos.reason, pos.data], ['unavailable', 'schwab-account-read-not-built', null]); assert.match(pos.warnings[0], /does not read Schwab positions/);
+    const pos = (await views.build('positions')).sections; assert.deepEqual([pos.positions.state, pos.positions.reason, pos.positions.data, pos.fills.reason], ['unavailable', 'no-account-reader', null, 'no-account-reader']); // the reader itself: tests/wingman-schwab.test.mjs
     assert.deepEqual((await views.build('positions')).freshness.status, 'unavailable'); assert.equal(clock.now, NOW);
   } finally { await w.close(); }
 });

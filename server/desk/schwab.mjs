@@ -1,9 +1,9 @@
 // Schwab inside TradeDesk: its own OAuth token (Windows Credential Manager target
 // com.tradedesk.local.schwab/oauth_token; this file is the desk's only Schwab code — the early Python tools were removed 2026-11-10),
 // automatic access-token renewal, market-data REST (quotes, minute/daily history, option
-// chains, instrument search) and the streamer (level-1 quotes and one-minute bars). Market
-// data only: no account, order or trading endpoint is called (userPreference supplies the
-// streamer address and ids, nothing else).
+// chains, instrument search) and the streamer (level-1 quotes and one-minute bars). No order
+// or trading endpoint is called, ever. userPreference supplies the streamer address and ids; since
+// 2026-11-15 (Kevin) positions and executed trades are read, GET only (SchwabApi, "Account reads").
 //
 // Schwab rules this follows: access tokens last 30 minutes and are renewed with the refresh
 // token; the refresh token lasts 7 days, after which Kevin logs in again (TradeDesk.cmd
@@ -207,6 +207,15 @@ export class SchwabApi {
   /** One instrument by CUSIP (GET /instruments/{cusip}). */
   instrumentByCusip(cusip) { return this.get('/marketdata/v1/instruments/' + encodeURIComponent(cusip)); }
   userPreference() { return this.get('/trader/v1/userPreference'); }
+  // Account reads (Kevin, 2026-11-15): positions and executed trades, for the journal and the AI wingman. Reading only: this
+  // client has one verb, GET, and no address that places, changes or cancels anything. The replies also carry balances and
+  // account numbers; the one reader of these calls (schwab-account.mjs) keeps neither.
+  /** The linked accounts' path ids ([{ accountNumber, hashValue }]): the hashValue goes in a path, never the number. */
+  accountNumbers() { return this.get('/trader/v1/accounts/accountNumbers'); }
+  /** Every linked account with its positions (GET /accounts?fields=positions). */
+  accountsWithPositions() { return this.get('/trader/v1/accounts', { fields: 'positions' }); }
+  /** One account's executed trades in [startMs, endMs] (GET /accounts/{hash}/transactions, types TRADE; newest first, seen 2026-11-15). */
+  accountTrades(hash, startMs, endMs) { return this.get('/trader/v1/accounts/' + encodeURIComponent(hash) + '/transactions', { startDate: new Date(startMs).toISOString(), endDate: new Date(endMs).toISOString(), types: 'TRADE' }); }
   search(text, projection = 'desc-regex') { return this.get('/marketdata/v1/instruments', { symbol: text, projection }); }
 }
 const NY_DATE = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' });
