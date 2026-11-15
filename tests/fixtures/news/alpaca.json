@@ -1,0 +1,9 @@
+{
+  "news": [
+    { "author": "", "content": "", "created_at": "2026-11-13T19:54:05Z", "headline": "Zzzt Test Co Announces 1:30 Reverse Stock Split", "id": 900000004, "images": [], "source": "fiscal.ai", "summary": "Made-up sample in the shape of a real reply.", "symbols": ["ZZZT"], "updated_at": "2026-11-13T19:54:05Z", "url": "https://www.streetinsider.com/Newsfile?before_id=900000004&utm_source=sample" },
+    { "author": "", "content": "", "created_at": "2026-11-13T19:53:40Z", "headline": "Yyyt Sample Corp Reports Third Quarter 2026 Financial Results", "id": 900000003, "images": [], "source": "fiscal.ai", "summary": "Made-up sample in the shape of a real reply.", "symbols": ["YYYT"], "updated_at": "2026-11-13T19:53:40Z", "url": "https://www.streetinsider.com/Newsfile?before_id=900000003" },
+    { "author": "Sample Writer", "content": "", "created_at": "2026-11-13T19:52:10Z", "headline": "Sample Chip Maker Faces Earnings as Options Signal a Big Move &amp; More", "id": 900000002, "images": [{ "size": "thumb", "url": "https://example.com/t.png" }], "source": "benzinga", "summary": "Made-up sample in the shape of a real reply.", "symbols": ["NVDA", "AMD"], "updated_at": "2026-11-13T19:52:10Z", "url": "https://www.benzinga.com/markets/equities/26/11/900000002/sample-chip-maker-faces-earnings" },
+    { "author": "", "content": "", "created_at": "2026-11-13T19:51:00Z", "headline": "A sample item with no link is not kept", "id": 900000001, "images": [], "source": "fiscal.ai", "summary": "", "symbols": ["XXXT"], "updated_at": "2026-11-13T19:51:00Z", "url": "" }
+  ],
+  "next_page_token": "c2FtcGxl"
+}

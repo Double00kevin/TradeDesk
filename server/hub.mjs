@@ -63,7 +63,8 @@ if (deskEnabled) {
   const liveDir = join(runtime, 'rithmic-live');
   const ownConfig = join(liveDir, 'connection.config'), probeConfig = join(runtime, 'rithmic-plugin-probe', 'paper-plugin-candidate.config');
   const bridgeConfig = await access(ownConfig).then(() => ownConfig, () => probeConfig);
-  desk = new DeskService({ runtime: deskRuntime, bridgeExe: join(liveDir, 'bin', 'TradeDesk.RithmicBridge.exe'), bridgeConfig });
+  // Alpaca's live headlines use Kevin's own keys (.env.alpaca, outside git). Only the real desk gets them: an isolated or test hub never connects.
+  desk = new DeskService({ runtime: deskRuntime, bridgeExe: join(liveDir, 'bin', 'TradeDesk.RithmicBridge.exe'), bridgeConfig, alpacaKeysFile: deskRuntime === runtime ? join(repo, '.env.alpaca') : null });
   await desk.start();
   // Local control token for the launcher's graceful "stop" (file readable only by this Windows user).
   deskToken = (await import('node:crypto')).randomBytes(24).toString('hex');

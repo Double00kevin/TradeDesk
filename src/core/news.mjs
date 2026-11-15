@@ -14,6 +14,12 @@
 // non-commercial use; Stock Trader Network allows personal use and says nothing against programs; PR Newswire offers its
 // feeds for reader programs. Two are off until Kevin turns them on (`ask`): Benzinga's terms could not be read, and
 // FinancialJuice's terms ask for written permission for programs. Each feed is asked once a minute at most.
+//
+// Alpaca (Kevin, 2026-11-15) is not asked: it sends each headline as it is published, over a connection the desk keeps
+// open (server/desk/alpaca-news.mjs). It needs Kevin's own Alpaca keys; its free plan includes news (tested 2026-11-15).
+// Alpaca's terms, read 2026-11-15: its content is for personal, non-commercial use and may not be passed on to others.
+// So no real Alpaca headline is kept in this repository: the test sample (tests/fixtures/news/alpaca.json) is made up
+// in the shape of a real reply. Its headlines make no sound of their own (Kevin, 2026-11-15).
 
 export const NEWS_FEEDS = [
   { id: 'stn', name: 'Stock Trader Network', url: 'https://news.stocktradernetwork.com/api/news-feed/all?limit=80' },
@@ -23,6 +29,9 @@ export const NEWS_FEEDS = [
   { id: 'prnewswire', name: 'PR Newswire', url: 'https://www.prnewswire.com/rss/news-releases-list.rss' },
   { id: 'financialjuice', name: 'FinancialJuice', url: 'https://www.financialjuice.com/feed.ashx?xy=rss', ask: 'Off: FinancialJuice\'s terms ask for its written permission before a program reads the site, though it links this feed publicly.' },
 ];
+
+/** The live source beside the asked feeds. */
+export const ALPACA_FEED = { id: 'alpaca', name: 'Alpaca (live)' };
 
 /** Index funds: feeds tag general market news with these, so they do not make a headline "about one of Kevin's stocks". */
 export const BROAD_FUNDS = ['SPY', 'QQQ', 'IWM', 'DIA', 'VOO', 'VTI'];
@@ -78,6 +87,21 @@ export function parseFeed(id, body) {
   return null;
 }
 
+const TRACKING = /^(utm_|fbclid$|gclid$|ref$|source$|mc_)/i;
+/**
+ * Alpaca's headlines (a past-headlines reply's `news` list, or live messages) as headlines. The publisher is named
+ * with "via Alpaca". Some of its links tell stories apart only by what follows the "?", so those keep it in their key.
+ */
+export function alpacaItems(list) {
+  return (Array.isArray(list) ? list : []).map(x => {
+    const url = String(x?.url || ''); if (!/^https?:\/\//i.test(url)) return null;
+    const source = String(x.source || '').trim().slice(0, 40), name = (source ? (source.toLowerCase() === 'benzinga' ? 'Benzinga' : source) + ' via ' : '') + 'Alpaca';
+    const it = item('alpaca', name, feedText(x.headline), url, Date.parse(x.created_at), Array.isArray(x.symbols) ? x.symbols : []); if (!it) return null;
+    let query = ''; try { query = [...new URL(url).searchParams].filter(([k]) => !TRACKING.test(k)).map(([k, v]) => k + '=' + v).join('&'); } catch { /* the key stays the plain link */ }
+    return query ? { ...it, key: urlKey(url) + '?' + query.toLowerCase() } : it;
+  }).filter(Boolean);
+}
+
 /** A link without its tracking tail, as the key for "the same story". */
 export function urlKey(url) { try { const u = new URL(url); return (u.host.replace(/^www\./, '') + u.pathname.replace(/\/$/, '')).toLowerCase(); } catch { return String(url || '').toLowerCase(); } }
 /** A headline as a key: letters and digits only. Short headlines are not matched this way (too easy to collide). */
@@ -90,7 +114,7 @@ export function titleKey(title) { const k = String(title || '').toLowerCase().re
 export function mergeNews(store, items, seen, live) {
   const fresh = [];
   for (const it of items) {
-    const u = urlKey(it.url), t = titleKey(it.title), cur = store.byUrl.get(u) || (t ? store.byTitle.get(t) : undefined);
+    const u = it.key || urlKey(it.url), t = titleKey(it.title), cur = store.byUrl.get(u) || (t ? store.byTitle.get(t) : undefined);
     if (cur) {
       if (!cur.sources.includes(it.name)) { cur.sources.push(it.name); store.changed = true; }
       if (!cur.feeds.includes(it.feed)) cur.feeds.push(it.feed);

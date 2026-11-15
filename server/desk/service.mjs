@@ -24,6 +24,8 @@ import { normaliseSignalSettings, signalOptions } from './signal-settings.mjs';
 import { BreadthReader } from './breadth.mjs';
 import { CatalystReader } from './catalysts.mjs';
 import { NewsReader } from './news.mjs';
+import { AlpacaNews, readAlpacaKeys } from './alpaca-news.mjs';
+import { ALPACA_FEED } from '../../src/core/news.mjs';
 import { CalendarReader } from './events-calendar.mjs';
 import { StockCardReader, CARD_SYMBOL } from './stock-card.mjs';
 import { normaliseCatalystSettings, publicCatalystSettings } from '../../src/core/catalysts.mjs';
@@ -195,7 +197,7 @@ export const SIDE_BASIS = {
 export const sideBasisOf = source => SIDE_BASIS[source] || 'unknown';
 
 export class DeskService {
-  constructor({ runtime, bridgeExe, bridgeConfig, simulatorOptions = {}, bridgeOptions = {}, schwabOptions = {}, adapters = [], toolDir = null }) {
+  constructor({ runtime, bridgeExe, bridgeConfig, simulatorOptions = {}, bridgeOptions = {}, schwabOptions = {}, adapters = [], toolDir = null, alpacaKeysFile = null }) {
     this.runtime = runtime;
     this.studyModules = new ServerStudyModules(toolDir || join(runtime, 'tools'), { onChange: () => this.patterns?.recheck() }); // trusted study modules, also in the hub (DEFINITIONS B2)
     this.settingsPath = join(runtime, 'desk', 'settings.json');
@@ -231,7 +233,9 @@ export class DeskService {
     this.catalysts = new CatalystReader({ settings: () => this.settings.catalysts, instruments: () => this.settings.instruments,
       schwabStatus: () => Object.fromEntries(Object.entries(this.sourceStatus.schwab?.facts?.quotes || {}).filter(([, f]) => typeof f?.status === 'string').map(([sym, f]) => [sym, f.status])) });
     // News panel: the free headline feeds, asked only while a News panel is open (news.mjs). Kevin's own stocks are the same list as Filings and Halts.
-    this.news = new NewsReader({ settings: () => this.settings.catalysts, instruments: () => this.settings.instruments });
+    this.news = new NewsReader({ settings: () => this.settings.catalysts, instruments: () => this.settings.instruments, stream: alpacaKeysFile ? ALPACA_FEED : null });
+    // Alpaca's live headlines (Kevin, 2026-11-15): connected whenever the desk runs, News panel open or not (alpaca-news.mjs). Only the real desk is given the keys file (hub.mjs).
+    this.alpaca = alpacaKeysFile ? new AlpacaNews({ keys: () => readAlpacaKeys(alpacaKeysFile), onItems: (list, live) => this.news.ingest(list, live), onState: (state, note) => this.news.streamState(state, note) }) : null;
     // Calendar panel: economic releases and earnings dates, read only while a Calendar panel is open (events-calendar.mjs).
     this.eventsCalendar = new CalendarReader({ settings: () => this.settings.catalysts, instruments: () => this.settings.instruments, megacaps: () => normaliseFunds(this.settings.breadth?.megacaps, MEGA_DEFAULTS).map(f => f.symbol) });
     // Stock card panel: one stock's quote, company numbers and minute bars from Schwab, read only while a card shows it (stock-card.mjs).
@@ -260,6 +264,7 @@ export class DeskService {
     const simCorrections = Number(this.settings.simCorrections); if (simCorrections > 0 && simCorrections <= 0.2) this.sources.get('sim').corrections = simCorrections;
     this.sources.get('schwab').configure?.(this.settings.schwab || {}); // chartEquityLayout (docs/SCHWAB_TRADER_API_REFERENCE.md §11.14)
     await this.studyModules.refresh(true).catch(e => console.warn('[studies] ' + e.message)); // before saved rules are checked (module studies)
+    this.alpaca?.start();
     await this.patterns.load();
     if (this.patterns.error) console.error('[desk] ' + this.patterns.error);
     await this.alerts.load();
@@ -328,7 +333,7 @@ export class DeskService {
     await step('GEX close', () => this.gex.close());
     await step('breadth reader stop', () => this.breadth.stop());
     await step('filings and halts reader stop', () => this.catalysts.stop());
-    await step('headlines reader stop', () => this.news.stop());
+    await step('headlines reader stop', () => { this.alpaca?.stop(); this.news.stop(); });
     await step('events calendar reader stop', () => this.eventsCalendar.stop());
     await step('stock card reader stop', () => this.stockCards.stop());
     await step('verified reads save', () => this.saveVerifiedReads());

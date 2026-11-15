@@ -32,6 +32,7 @@ Rewrite this page in place. Keep it under 700 words. Claude trims it at the end 
 - Chart gamma levels (2026-11-11): NQ from QQQ, ES from SPY, always; NDX/SPX route off.
 - Themes (2026-11-12): one fund per theme; Kevin’s own stock baskets later, quantum first.
 - Mega-caps (2026-11-13): every stock counts once; a version weighted by index size is a later pass.
+- Alpaca live headlines (2026-11-15): a seventh News source on Kevin's free plan, connected whenever the desk runs; no sound of its own for now; keys in `.env.alpaca`. Kevin judges it after a few sessions.
 - Journal (2026-11-15): Kevin imports a CSV each evening; no Schwab account data. The thinkorswim Account Statement preset ([formats](docs/JOURNAL.md#presets)) has never seen a real file: check his first export in the preview.
 
 ## Next (each starts with a planning talk)
@@ -42,6 +43,3 @@ Rewrite this page in place. Keep it under 700 words. Claude trims it at the end 
 4. **AI wingman.** Read-only.
 - Later: premarket high/low chart lines; event times on charts (shelved 2026-11-14; all futures and stocks when built); Kevin's small desk tweaks.
 
-## Open questions (decide when that module comes up)
-
-- Real-time headlines: Alpaca's free plan includes news (tested 2026-11-15; keys in `.env.alpaca`); live speed unproven. Paid: about $37 (screen only) or $99/mo.

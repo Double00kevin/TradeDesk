@@ -139,9 +139,10 @@ export function createHaltsPanel(ctx: DeskContext, state: any, doc: Document, ti
 
 /** One line for the footer: how many headline feeds are answering, and which are not. */
 export function newsStatus(s: CatalystSnapshot): Status {
-  const every: any[] = s.sources || [], src = every.filter(x => x.state !== 'off'), off = every.length - src.length, bad = src.filter(x => !['ok', 'starting'].includes(x.state)), ok = src.filter(x => x.state === 'ok');
+  const every: any[] = s.sources || [], src = every.filter(x => x.state !== 'off'), live = every.find(x => x.live), off = every.filter(x => x.state === 'off' && !x.live).length, bad = src.filter(x => !['ok', 'starting'].includes(x.state)), ok = src.filter(x => x.state === 'ok');
   const newest = Math.max(0, ...ok.map(x => x.lastOk || 0));
-  return { text: ok.length + ' of ' + src.length + ' feeds answering' + (newest ? ' · last answer ' + clock(newest) + ' CT' : '') + (bad.length ? ' · NOT UPDATING: ' + bad.map(x => x.name + ' (' + (x.note || 'stopped answering') + ')').join('; ') : '') + (off ? ' · ' + off + ' switched off (settings)' : '') + ' · each feed is asked once a minute', warn: bad.length > 0, old: src.length > 0 && !ok.length && !src.some(x => x.state === 'starting') };
+  return { text: ok.length + ' of ' + src.length + ' feeds answering' + (newest ? ' · last answer ' + clock(newest) + ' CT' : '') + (bad.length ? ' · NOT UPDATING: ' + bad.map(x => x.name + ' (' + (x.note || 'stopped answering') + ')').join('; ') : '') + (off ? ' · ' + off + ' switched off (settings)' : '') + ' · each feed is asked once a minute'
+    + (!live ? '' : live.state === 'ok' ? '; Alpaca sends each headline as it is published' : live.state === 'off' ? ' · ' + live.name + ' ' + String(live.note || 'off').replace(/^Off: /, 'off: ') : ''), warn: bad.length > 0, old: src.length > 0 && !ok.length && !src.some(x => x.state === 'starting') };
 }
 
 export function createNewsPanel(ctx: DeskContext, state: any, doc: Document, title: (t: string) => void): Panel {
