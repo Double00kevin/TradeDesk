@@ -63,7 +63,7 @@ Defaults; Kevin may change them to match his thinkorswim studies.
 | Premarket prep | Gappers, premarket volume, key levels, Kevin's plan | Prep panel exists (prior-session levels + plan notes); gappers come from thinkorswim |
 | News, filings, calendars | Headlines, SEC filings, halts, economic and earnings calendars | Four panels built (2026-11-14), free sources plus Alpaca live. Sounds only for Kevin's own stocks and before a high-importance release. No released numbers |
 | Journal | Trades, P/L, review notes | Built |
-| AI wingman | Claude reads the desk's live data (breadth, scanner hits, levels, the chart Kevin is on) and talks it through | **To build.** Read-only connection from Claude Desktop / Claude Code to the desk; no order tools, ever |
+| AI wingman | On request, an AI reads the desk and talks it through against Kevin's own rules. Claude through a connector; Grok through the same read-only summary | **Planned** (2026-11-15), see [NOTES.md](NOTES.md). No order tools, ever |
 
 The trade widgets are built; see [NOTES.md](NOTES.md).
 
@@ -74,6 +74,6 @@ Kevin says so, after real sessions. Claude asks him after about three.
 ## Out of scope
 
 - Placing, routing or automating orders.
-- Pushing Schwab data to third-party platforms. (Claude reading it for Kevin is allowed; see [CLAUDE.md](CLAUDE.md).)
+- Pushing Schwab data to third-party platforms. (Kevin's AI reading it is allowed; see [CLAUDE.md](CLAUDE.md).)
 - Paid data without Kevin's OK.
 - Multiple users or a public deployment.

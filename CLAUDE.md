@@ -9,7 +9,7 @@ Kevin's own local trading analysis desk: charts, studies, drawing tools, footpri
 ## Hard rules (never break)
 
 - **No orders.** No code that places, routes or automates orders. Analysis only.
-- **Kevin's logins stay Kevin's.** Claude never enters or handles his R|Trader Pro or Schwab credentials or changes provider accounts. Schwab data stays on Kevin's machines and is never pushed to third-party platforms or shared with anyone. The one exception (Kevin, 2026-11-09): Claude may read live Schwab market data for Kevin's personal use, both as the read-only AI wingman and in any working session (for example, checking live numbers while fixing a panel). Said plainly: that data goes to Anthropic so Claude can see it, and nowhere else. Reading only; the no-orders rule is unchanged.
+- **Kevin's logins stay Kevin's.** Claude never enters or handles his R|Trader Pro or Schwab credentials or changes provider accounts. Schwab data stays on Kevin's machines and is never pushed to third-party platforms or shared with anyone. The one exception (Kevin, 2026-11-09, widened 2026-11-15): the AI Kevin chooses (Claude, or Grok through commands he approves on his PC) may read the desk's Schwab data for his personal use, as the read-only AI wingman and in any working session (for example, checking live numbers while fixing a panel). That now includes his Schwab positions and fills, which the desk may read; balances and account numbers never go to an AI. Said plainly: that data goes to Anthropic or xAI so the AI can see it, and nowhere else. Reading only; the no-orders rule is unchanged.
 - **No new paid data** without Kevin saying yes first, with the cost stated.
 - **The hub binds to 127.0.0.1.** Secrets, recorded data, runtime files and logs stay out of git.
 
