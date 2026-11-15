@@ -21,6 +21,7 @@ import {HubMetrics} from './desk/hub-metrics.mjs';
 import {observability} from './desk/observability.mjs';
 import {connectSupervisor,readRestartNotice,startupLine,crashTest} from './desk/supervised.mjs';
 import {SnapshotReadModel,snapshotRoute} from './desk/snapshot.mjs';
+import {WingmanViews} from './desk/wingman.mjs';
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 // S00 acceptance confines every runtime read/write, including legacy layouts.
 const acceptance=process.env.TRADEDESK_OFFLINE_ACCEPTANCE_NAMESPACE;
@@ -75,6 +76,8 @@ if (deskEnabled) {
 // TraderBot read-only desk snapshot (GET /api/desk/snapshot; docs/SNAPSHOT_API.md): a bounded whitelisted read model over
 // the live desk state. Discovery on the bare URL, one explicit source-qualified market with ?market=. Never a control.
 const snapshotModel = desk ? new SnapshotReadModel(desk) : null;
+// The desk views of the same route (?view=…; server/desk/wingman.mjs): what an AI reader is asked about beyond one market. Read-only.
+const wingmanViews = desk ? new WingmanViews({ desk }) : null;
 // Read-only acceptance metrics (GET /api/desk/metrics; archive/process-2026-11/ACCEPTANCE.md): memory, post-GC heap, event-loop stalls ≥ 1 s,
 // bridge heartbeat exits, recorder failures. Observes only.
 const hubMetrics = new HubMetrics({ desk }).start();
@@ -221,7 +224,7 @@ const server = createServer(async (req, res) => {
       shutdownId ??= requestId || 'request-' + crypto.randomUUID();
       send(200, { stopping: true, requestId: shutdownId, pid: process.pid }); setTimeout(() => void stop(), 50); return;
     }
-    if (url.pathname === '/api/desk/snapshot') return snapshotRoute({ req, res, url, desk, model: snapshotModel, send });
+    if (url.pathname === '/api/desk/snapshot') return snapshotRoute({ req, res, url, desk, model: snapshotModel, views: wingmanViews, send });
     if (url.pathname === '/api/desk/metrics') { if (req.method !== 'GET') return send(405, { error: 'Read-only metrics' }); return send(200, { ...hubMetrics.snapshot(), snapshotApi: snapshotModel ? snapshotModel.metrics() : null }); }
     if (url.pathname === '/api/health') return send(200, { desk: Boolean(desk), mode: 'offline', providers: [], providerAccess:'Hub has no credentials/SDK; optional owned recorder is reported separately at /api/rithmic/state', pid: process.pid, runtime: acceptance?'S00 isolated acceptance':'TradeDesk runtime', acceptance:Boolean(acceptance),workspaceOffline,fixturesAvailable:workspaceOffline, apiVersion: 1 });
     if (url.pathname === '/api/diagnostics') {
@@ -313,7 +316,7 @@ if (process.env.TRADEDESK_CRASH_TEST) crashTest(process.env.TRADEDESK_CRASH_TEST
 // The desk's actual shutdown outcome is recorded for the launcher (runtime/desk/shutdown-result.json); a failed desk
 // stop is no longer swallowed: it is logged, recorded and gives exit code 1.
 async function stop() {
-  if(stopping)return;stopping=true;hubMetrics.stop();shutdownId??='signal-'+crypto.randomUUID();const id=shutdownId;supervisor.stopping(id); // a requested stop: the supervisor does not restart
+  if(stopping)return;stopping=true;hubMetrics.stop();wingmanViews?.stop();shutdownId??='signal-'+crypto.randomUUID();const id=shutdownId;supervisor.stopping(id); // a requested stop: the supervisor does not restart
   let code=0;
   if(desk){const result=await stopDeskRecorded({desk,dir:deskDir,requestId:id});if(!result.ok){code=1;console.error('[desk] stopped with errors: '+result.errors.join('; '));}}
   server.close(() => process.exit(code)); setTimeout(()=>process.exit(code),20000).unref();

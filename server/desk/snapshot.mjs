@@ -23,6 +23,7 @@ import { FLAG } from '../../src/core/tape.mjs';
 import { toPrice, gridBands } from '../../src/core/instrument.mjs';
 import { sessionKey, sessionFor, tradingDate, rthWindow } from '../../src/core/session.mjs';
 import { SIGNAL_RULES_VERSION } from './signals.mjs';
+import { VIEWS, viewRoute } from './wingman.mjs';
 
 export const SNAPSHOT_SCHEMA_VERSION = 1;
 export const PRESET_ID = 'traderbot-live-v1';
@@ -181,6 +182,7 @@ export class SnapshotReadModel {
       recorder: desk.recorder ? { enabled: Boolean(desk.recorder.enabled), failures: desk.recorder.failures ?? 0 } : null,
       markets, marketCount: live.length - skipped, truncated: live.length > LIMITS.discoveryMarkets, excluded, preset: PRESET.id,
       usage: { parameter: 'market', form: 'GET /api/desk/snapshot?market=<source>|<EXCHANGE:SYMBOL> (URL-encoded)', example: markets[0]?.snapshotUrl ?? '/api/desk/snapshot?market=rithmic%7CCME%3AMNQZ6', note: 'The example id is the first live market present, or a form example; it is not proof that instrument is watched.' },
+      deskViews: { parameter: 'view', names: VIEWS, form: 'GET /api/desk/snapshot?view=<name> (stock and news take symbol=; size takes entry= and stop=)', note: 'the rest of the desk for an AI reader: start with view=rules (the rules file and how to read this summary)' },
       notes: ['discovery-only', 'no-implicit-market-selection', 'replays-and-simulators-excluded'] };
     this.discoveryResponse = { body, atMs: t };
     return this.envelope(body, t);
@@ -475,11 +477,13 @@ export class SnapshotReadModel {
  * The HTTP route (server/hub.mjs): method, query validation, rate limit, size bound, sanitized errors, quiet telemetry.
  * `send(status, data)` is the hub's JSON sender; headers that the contract requires (Allow, Retry-After) go on `res` first.
  */
-export function snapshotRoute({ req, res, url, desk, model, send }) {
+export function snapshotRoute({ req, res, url, desk, model, views = null, send }) {
   const t0 = performance.now(), T = model?.telemetry;
   if (T) T.requests++;
   if (req.method !== 'GET') { res.setHeader('Allow', 'GET'); if (T) T.badRequest++; return send(405, { error: 'method-not-allowed', reason: 'get-only' }); }
   if (!desk || !model) { if (T) T.unavailable++; return send(503, { error: 'desk-unavailable', reason: 'desk-not-running' }); }
+  // The desk views (wingman.mjs): the watch panels, stock card, filings, halts, headlines, calendar, prep, journal, rules, share size.
+  if (views && url.searchParams.has('view')) return viewRoute({ res, url, model, views, send, maxBytes: LIMITS.responseBytes, t0 });
   const keys = [...url.searchParams.keys()];
   for (const k of keys) if (k !== 'market') { T.badRequest++; return send(400, { error: 'invalid-query', reason: 'unknown-parameter' }); }
   const all = url.searchParams.getAll('market');
