@@ -159,11 +159,11 @@ export function createNewsPanel(ctx: DeskContext, state: any, doc: Document, tit
     }
     const mine: string[] = s.mine || [];
     const note = tab === 'mine' ? 'Your stocks' + (mine.length ? ' (' + mine.join(', ') + ')' : '') + ': a sound plays for a new press release. A stock is matched only when the source names its ticker; market news tagged only SPY or QQQ is under All.'
-      : tab === 'macro' ? 'Macro squawk from FinancialJuice: economic numbers, the Fed, central banks, energy.' : 'Every headline with the same story from several sources shown once. No sound here.';
+      : tab === 'macro' ? 'Squawk from FinancialJuice: economic numbers, the Fed, central banks, energy.' : 'Every headline with the same story from several sources shown once. No sound here.';
     const fj = (s.sources || []).find((x: any) => x.id === 'financialjuice');
-    const empty = tab === 'macro' && fj?.state === 'off' ? 'The macro feed is switched off. ' + String(fj.note).replace(/^Off: /, '') + ' You can switch it on in this panel\'s settings.' : tab === 'mine' ? (mine.length ? 'No headlines for your stocks yet.' : 'No stocks to follow yet. Add a stock to the desk, or type tickers in this panel\'s settings.') : 'No headlines yet; the feeds are read over the first minute.';
+    const empty = tab === 'macro' && fj?.state === 'off' ? 'The squawk feed (FinancialJuice) is switched off. ' + String(fj.note).replace(/^Off: /, '') + ' You can switch it on in this panel\'s settings.' : tab === 'mine' ? (mine.length ? 'No headlines for your stocks yet.' : 'No stocks to follow yet. Add a stock to the desk, or type tickers in this panel\'s settings.') : 'No headlines yet; the feeds are read over the first minute.';
     return [h('div', { class: 'breadth-session', doc: d }, note), rows.length ? table : h('div', { class: 'dim breadth-wait', doc: d }, empty)];
-  }, { status: newsStatus, subscribe: subscribeNews, quietMs: 30000, tools: (d, repaint) => picker(d, state, 'tab', [['mine', 'My stocks', 'Headlines that name one of your stocks'], ['all', 'All', 'Every stock headline, newest first'], ['macro', 'Macro', 'Economic and central-bank squawk']], repaint) });
+  }, { status: newsStatus, subscribe: subscribeNews, quietMs: 30000, tools: (d, repaint) => picker(d, state, 'tab', [['mine', 'My stocks', 'Headlines that name one of your stocks'], ['all', 'All', 'Every stock headline, newest first'], ['macro', 'Squawk', 'Economic and central-bank squawk (not the Macro watch panel)']], repaint) });
 }
 
 // ---- Calendar: economic releases and earnings dates (rules: src/core/events-calendar.mjs) ----------------------------
