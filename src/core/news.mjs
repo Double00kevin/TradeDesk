@@ -2,7 +2,7 @@
 // src/desk/panels/catalyst-panels.ts. Only the headline, link, time, tickers and source are kept, never the story.
 //
 // Feeds (each sampled live on 2026-11-13; the samples are in tests/fixtures/news):
-//   stn             Stock Trader Network's news feed (JSON): several publishers and X posts, tickers given
+//   stn             Stock Trader Network's news feed (JSON): several publishers, tickers given (its X posts are not kept)
 //   stocktitan      Stock Titan's feed: press releases, ticker in the link
 //   seekingalpha    Seeking Alpha breaking news: ticker in a category tag
 //   benzinga        Benzinga's site feed: tickers marked in the story's first lines
@@ -71,7 +71,8 @@ export function parseFeed(id, body) {
   const text = String(body || '');
   if (id === 'stn') {
     let j; try { j = JSON.parse(text); } catch { return null; } if (!Array.isArray(j?.items)) return null;
-    return j.items.map(x => item('stn', x.xUsername ? '@' + x.xUsername + ' on X' : x.source === 'STN' ? 'Stock Trader Network' : String(x.source || 'Stock Trader Network'),
+    // Its X posts are left out (Kevin, 2026-11-15): the feed picks those accounts, not Kevin.
+    return j.items.filter(x => !x.xUsername).map(x => item('stn', x.source === 'STN' ? 'Stock Trader Network' : String(x.source || 'Stock Trader Network'),
       feedText(x.title), String(x.url || ''), Date.parse(x.publishedAt), String(x.ticker || '').split(',').filter(t => t.trim() !== 'MKT'))).filter(Boolean);
   }
   if (!/<rss[\s>]/.test(text)) return null;

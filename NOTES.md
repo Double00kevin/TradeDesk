@@ -10,7 +10,7 @@ Rewrite this page in place. Keep it under 700 words. Claude trims it at the end 
 - **Built:** charts, 14 drawing tools, studies, footprint, DOM, heatmap, MBO, tape, TPO, GEX levels, watchlist, correlation, replay and recording, alerts, backtest, journal, nine watch panels, Filings, Halts, News and Calendar panels, and the Stock card.
 - **Code map.** The desk is `desk.html`, `src/desk/`, `src/core/`, `server/desk/`, `scripts/desk/` and the Rithmic connector in `scripts/rithmic_bridge/`. The files directly in `src/` and the pages `index.html`, `workspace*.html`, `proof*.html` are the **older pre-desk app**: never put desk features there. `server/hub.mjs` hosts both.
 - **Left in place on purpose (Kevin):** the pre-desk app (26 test files and the shared server depend on it), the early Rithmic test folders, the benchmark scripts.
-- **Old wording in feature docs** ("acceptance", rows like F08.06) is history; rules are in [CLAUDE.md](CLAUDE.md).
+- **Old wording in feature docs** ("acceptance", F08.06) is history.
 - **Rule checks.** `scripts/ci/check-rules.mjs` runs before every commit and push; its lists are in `scripts/ci/rules.json` (changing one needs Kevin’s OK). A new feature doc or top-level file must be added there.
 
 ## Schwab data (live-tested; full findings at the end of [the Schwab reference](docs/SCHWAB_TRADER_API_REFERENCE.md#live-test-findings))
@@ -32,13 +32,13 @@ Rewrite this page in place. Keep it under 700 words. Claude trims it at the end 
 - Chart gamma levels (2026-11-11): NQ from QQQ, ES from SPY, always; NDX/SPX route off.
 - Themes (2026-11-12): one fund per theme; Kevin’s own stock baskets later, quantum first.
 - Mega-caps (2026-11-13): every stock counts once; a version weighted by index size is a later pass.
-- Alpaca live headlines (2026-11-15): a seventh News source on Kevin's free plan, connected whenever the desk runs; no sound of its own for now; keys in `.env.alpaca`. Kevin judges it after a few sessions.
+- Alpaca live headlines (2026-11-15): seventh News source, free plan, always connected, silent for now; keys in `.env.alpaca`.
 - Journal (2026-11-15): Kevin imports a CSV each evening; no Schwab account data. The thinkorswim Account Statement preset ([formats](docs/JOURNAL.md#presets)) has never seen a real file: check his first export in the preview.
 
 ## Next (each starts with a planning talk)
 
 1. **Watch panels.** Open: the exchange calendar ends 2028-01-02 (crypto futures 2027-01-03; 2027 times not yet re-read against CME's page); Nasdaq VOLD shows "bad data" (Schwab's up volume is junk; estimate undecided).
-2. **News, filings, halts, calendars.** First live week from 2026-11-16. News sounds only for press releases on Kevin's stocks; Benzinga's feed and FinancialJuice stay off. The DayTradingStrategies scanner and X stay in the browser.
+2. **News, filings, halts, calendars.** First live week from 2026-11-16. News sounds only for press releases on Kevin's stocks; Benzinga's feed and FinancialJuice stay off. The DayTradingStrategies scanner stays in the browser. Stock Trader Network's X posts are hidden; Kevin's own X accounts are to fill the Squawk tab through his X developer access (plan and cost first).
 3. **Stock card.** Untested live.
 4. **AI wingman.** Read-only.
 - Later: premarket high/low chart lines; event times on charts (shelved 2026-11-14; all futures and stocks when built); Kevin's small desk tweaks.

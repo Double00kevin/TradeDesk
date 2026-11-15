@@ -26,8 +26,8 @@ test('each feed reads as headlines with time, link, tickers and source', () => {
   const stn = feed('stn');
   assert.deepEqual(stn[0], { feed: 'stn', name: 'Benzinga', title: 'Cerebras Stock Jumps on Q3 Cloud Revenue Up 265%, Raised Outlook (CORRECTED)', url: 'https://www.benzinga.com/markets/earnings/26/11/63224006/cerebras-stock-jumps-on-q3-cloud-revenue-up-265-despite-missed-guidance', at: Date.parse('2026-11-13T19:52:55Z'), tickers: ['CBRS'], press: false, macro: false });
   assert.deepEqual([stn[1].name, stn[1].tickers], ['Stock Trader Network', ['HOOD', 'COIN', 'DKNG', 'FLUT']]);
-  assert.deepEqual([stn[2].name, stn[2].tickers, stn[2].title], ['@OracleNYSE on X', ['DKNG'], '$DKNG Meta Employees Are Testing Prediction-Market App, Sources Say -- WSJ']);
-  assert.deepEqual(stn[3].tickers, [], 'the feed\'s "MKT" placeholder is not a stock');
+  assert.equal(JSON.parse(BODY.stn).items.filter(x => x.xUsername).length, 3); assert.equal(stn.length, 22); assert.equal(stn.some(x => / on X$/.test(x.name) || x.title.startsWith('$DKNG Meta Employees')), false, 'the feed\'s X posts are left out (Kevin, 2026-11-15)');
+  assert.deepEqual([stn[2].name, stn[2].tickers], ['CNBC', []], 'the feed\'s "MKT" placeholder is not a stock');
   const st = feed('stocktitan')[0];
   assert.deepEqual([st.title, st.tickers, st.press, st.at], ['U.S. Export-Import Bank Features NioCorp\'s Elk Creek Critical Minerals Project in EXIM\'s Factory Floor Fridays Initiative', ['NB'], true, Date.parse('2026-11-13T19:15:00Z')]);
   assert.deepEqual(feed('seekingalpha').slice(0, 2).map(x => [x.tickers, x.at]), [[['AZN'], Date.parse('2026-11-13T14:51:26-05:00')], [['RMIX'], Date.parse('2026-11-13T14:46:05-05:00')]]);
@@ -48,8 +48,8 @@ test('the same story from several feeds is one line: earliest time, every source
   const store = newsStore(); let total = 0;
   for (const f of NEWS_FEEDS) { const items = feed(f.id); total += items.length; mergeNews(store, items, SAMPLED, false); }
   const all = stories(store), merged = all.filter(s => s.sources.length > 1);
-  assert.equal(total, 58); assert.equal(all.length, 55); assert.equal(all[0].at >= all[1].at, true, 'newest first');
-  assert.deepEqual(merged.map(s => [s.sources, s.tickers, s.press]), [[['Stock Titan', 'PR Newswire'], ['CNC'], true], [['@DeItaone on X', 'FinancialJuice'], [], false]]);
+  assert.equal(total, 55); assert.equal(all.length, 53); assert.equal(all[0].at >= all[1].at, true, 'newest first');
+  assert.deepEqual(merged.map(s => [s.sources, s.tickers, s.press]), [[['Stock Titan', 'PR Newswire'], ['CNC'], true]]);
   const cbrs = all.find(s => s.tickers[0] === 'CBRS'); assert.deepEqual([cbrs.sources, cbrs.feeds], [['Benzinga'], ['stn', 'benzinga']], 'Benzinga direct and through Stock Trader Network: one line, one source name');
   assert.equal(mergeNews(store, feed('stn'), SAMPLED + 60e3, true).length, 0, 'asked again: nothing is new');
   pruneNews(store, Date.parse('2026-11-13T19:50:00Z')); assert.equal(stories(store).every(s => s.at >= Date.parse('2026-11-13T19:50:00Z')), true);
@@ -72,9 +72,9 @@ test('the first read fills the panel; Kevin\'s stocks are his desk stocks and ty
   const w = world({ symbols: ['CNC'], instruments: [{ id: 'schwab|US:CBRS' }, { id: 'rithmic|CME:ESZ6' }] });
   await w.readAll(); const s = w.reader.snapshot();
   assert.deepEqual(w.calls.map(c => c.agent), Array(6).fill('TradeDesk personal desk')); assert.deepEqual(s.mine, ['CBRS', 'CNC']);
-  assert.deepEqual(s.sources.map(x => [x.id, x.state, x.items]), [['stn', 'ok', 25], ['stocktitan', 'ok', 8], ['seekingalpha', 'ok', 7], ['benzinga', 'ok', 4], ['prnewswire', 'ok', 5], ['financialjuice', 'ok', 9]]);
+  assert.deepEqual(s.sources.map(x => [x.id, x.state, x.items]), [['stn', 'ok', 22], ['stocktitan', 'ok', 8], ['seekingalpha', 'ok', 7], ['benzinga', 'ok', 4], ['prnewswire', 'ok', 5], ['financialjuice', 'ok', 9]]);
   assert.deepEqual(s.mineItems.map(x => [x.tickers[0], x.press, x.live, x.mine]), [['CBRS', false, false, true], ['CNC', true, false, true]]);
-  assert.equal(s.total, 55); assert.equal(s.macro.length, 8); assert.equal(s.items.some(x => x.title.startsWith('HNTB named')), false); assert.equal(s.items.some(x => x.tickers[0] === 'CNC'), true);
+  assert.equal(s.total, 53); assert.equal(s.macro.length, 9); assert.equal(s.items.some(x => x.title.startsWith('HNTB named')), false); assert.equal(s.items.some(x => x.tickers[0] === 'CNC'), true);
   assert.equal(s.sources.every(x => x.delay.n === 0), true, 'headlines already there when the desk looked are not timed');
 });
 
