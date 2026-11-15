@@ -404,7 +404,7 @@ test('end to end: Claude\'s connector, as its own program, reads a real hub on t
     const [e1, size] = await text('share_size', { entry: 100, stop: 99.5 }); assert.equal(e1, false); const sized = JSON.parse(size.slice(size.indexOf('\n') + 1));
     assert.deepEqual([sized.readOnly, sized.view, sized.sections.shareSize.data.shares, sized.sections.shareSize.data.capApplies], [true, 'size', 250, true]);
     const [e2, rules] = await text('desk_rules'); assert.equal(e2, false); assert.ok(rules.includes('- Risk per trade: $250.') && !rules.includes('123456789'));
-    const [e3, markets] = await text('desk_markets'); assert.equal(e3, false); assert.ok(markets.includes('"markets":[]') && markets.includes('"deskViews"'));
+    const [e3, markets] = await text('desk_markets'); assert.equal(e3, false); assert.ok(markets.includes('"markets":[]') && markets.includes('"deskViews"')); assert.match(markets, /^TradeDesk summary, read \w{3} \d{4}-\d\d-\d\d \d+:\d\d:\d\d [AP]M CT\. Read-only\. The times inside this reply are UTC .*convert them to Central time/);
     const [e4, missing] = await text('desk_market', { market: 'rithmic|CME:MNQZ6' }); assert.equal(e4, true); assert.match(missing, /market-not-watched/);
     await pause(1500); // the summary allows two reads a second
     const [e5, watch] = await text('desk_watch_panels'); assert.equal(e5, false); assert.match(watch, /"regime":\{"state":"unavailable","reason":"schwab-not-answering"/); assert.match(watch, /Schwab is not connected/);

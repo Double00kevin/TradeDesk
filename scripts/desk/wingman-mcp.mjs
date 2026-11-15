@@ -16,7 +16,7 @@
 
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
-import { READING_RULES } from '../../src/core/wingman.mjs';
+import { READING_RULES, ctText } from '../../src/core/wingman.mjs';
 
 export const SERVER = { name: 'tradedesk-wingman', version: '1.0.0' };
 export const PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
@@ -97,7 +97,8 @@ export async function readSummary(query, { fetch = globalThis.fetch, wait = paus
   }
   if (!body) return { ok: false, text: 'The desk asked for fewer reads; try again in a few seconds.' };
   const { reading: _reading, ...rest } = body; // the reading rules are this server's instructions: not repeated in every result
-  const head = 'TradeDesk summary, read ' + (rest.nowCT || rest.generatedAt) + '. Read-only.' + (rest.freshness?.status ? ' Overall: ' + rest.freshness.status + '.' : '') + (justWoken(body) ? ' Some of it was still waking up: say so, and read again shortly for current numbers.' : '');
+  // The market and discovery replies give their times as UTC milliseconds and ISO text only: the reader is told to convert them.
+  const utcOnly = !rest.nowCT, head = 'TradeDesk summary, read ' + (rest.nowCT || ctText(rest.generatedAtMs) || rest.generatedAt) + '. Read-only.' + (utcOnly ? ' The times inside this reply are UTC (the Ms and ISO fields): convert them to Central time when you quote them.' : '') + (rest.freshness?.status ? ' Overall: ' + rest.freshness.status + '.' : '') + (justWoken(body) ? ' Some of it was still waking up: say so, and read again shortly for current numbers.' : '');
   return { ok: true, text: head + '\n' + JSON.stringify(rest) };
 }
 
