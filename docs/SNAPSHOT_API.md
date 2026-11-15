@@ -170,7 +170,7 @@ across those 10 days, so a position opened earlier in the week pairs with today'
 trade, and one that closes an older position is set aside and named in a warning. The result counts closed trades only
 (an open loser is not in it), stocks against the daily stop, futures apart. Kept: symbol, kind, quantity, average
 price, fills, closed trades. Never kept or sent: balances, account numbers, path ids, order ids. Stale after 90 s
-without a good read. **One account** (Kevin, 2026-11-15: only his IRA for now): `wingman.schwabAccountEnding` in
+without a good read. **One account** (Kevin, 2026-11-15: only the account he trades in): `wingman.schwabAccountEnding` in
 `runtime/desk/settings.json` (outside git) holds the last digits of the one account to read; the others are then never
 read into anything, `scope` says so, and if no linked account ends so nothing is shown (never a fall-back to all).
 Unset: every linked account. Change it with the desk stopped. The rule check (`scripts/ci/rules.json`) allows these account reads and still fails on every
