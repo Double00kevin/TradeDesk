@@ -44,4 +44,4 @@ Rewrite this page in place. Keep it under 700 words. Claude trims it at the end 
 
 ## Open questions (decide when that module comes up)
 
-- Real-time headlines: Alpaca's stream, untested (needs Kevin's account; its pages do not say the free plan includes news). Paid: about $37 (screen only) or $99/mo.
+- Real-time headlines: Alpaca's free plan includes news (tested 2026-11-15; keys in `.env.alpaca`); live speed unproven. Paid: about $37 (screen only) or $99/mo.
