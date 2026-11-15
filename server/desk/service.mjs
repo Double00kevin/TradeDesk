@@ -242,7 +242,8 @@ export class DeskService {
     // Stock card panel: one stock's quote, company numbers and minute bars from Schwab, read only while a card shows it (stock-card.mjs).
     this.stockCards = new StockCardReader({ api: () => this.sources.get('schwab').api, connected: () => this.sourceStatus.schwab?.state === 'connected' });
     // Schwab positions and executed trades, read-only, only while the AI wingman's summary asks (schwab-account.mjs). No balances, no account numbers.
-    this.schwabAccount = new SchwabAccountReader({ api: () => this.sources.get('schwab').api, connected: () => this.sourceStatus.schwab?.state === 'connected' });
+    this.schwabAccount = new SchwabAccountReader({ api: () => this.sources.get('schwab').api, connected: () => this.sourceStatus.schwab?.state === 'connected',
+      only: () => this.settings.wingman?.schwabAccountEnding ?? null }); // settings.json, outside git: the last digits of the one account to read (Kevin, 2026-11-15); unset = every linked account
     this.bookMakers = new BookMakers(); // per live market, the maker lists of its latest book image (Schwab books; DOM and snapshot API detail, never engine state)
     this.patterns = new PatternStore(runtime);
     this.isSource = sourceChecker(this); // built-in and registered adapter sources (DEFINITIONS B5)

@@ -306,8 +306,8 @@ export class WingmanViews {
     const rules = (await this.rulesFile().catch(() => null))?.figures || null, s = r.snapshot(rules?.dailyStop ?? null), stale = t => now - t > ACCOUNT_LIMITS.staleMs;
     const judge = (at, note, has) => !has ? (note ? ['unavailable', 'schwab-not-answering'] : ['warming', 'reader-starting']) : note || stale(at) ? ['stale', note ? 'schwab-not-answering' : 'read-older-than-limit'] : ['ok', null];
     const p = s.positions, [pState, pReason] = judge(p.at, p.note, p.rows != null);
-    const positions = section(now, pState, p.rows == null ? null : tidy({ rows: p.rows, count: p.rows.length, accountsRead: s.accounts,
-      meaning: 'open positions in every linked Schwab account, added together by nothing: one row per position. quantity is signed (negative = short); averagePrice is Schwab\'s average cost per share or contract. No balances and no account numbers are read into this summary.' }, { list: 80 }),
+    const positions = section(now, pState, p.rows == null ? null : tidy({ rows: p.rows, count: p.rows.length, accountsRead: s.accounts, scope: s.scope,
+      meaning: 'open positions in the Schwab accounts read (see scope), one row per position. quantity is signed (negative = short); averagePrice is Schwab\'s average cost per share or contract. No balances and no account numbers are read into this summary.' }, { list: 80 }),
     pReason, { dataTimeMs: p.at, warnings: [p.note ? 'Schwab: ' + p.note + '.' : null, p.rows != null && !p.note && stale(p.at) ? 'Positions were last read at ' + ctText(p.at) + '.' : null, pState === 'warming' ? 'Positions were not being read. The desk has started; ask again in a few seconds.' : null] });
     const t = s.trades, [tState, tReason] = judge(t.at, t.note, t.read);
     const trade = x => ({ symbol: x.symbol, kind: x.kind, direction: x.direction > 0 ? 'long' : 'short', qty: x.qty, entry: x.entry, exit: x.exit, ...at('entry', x.entryTime), ...at('exit', x.exitTime), points: x.points, result: x.pnl, fees: x.commission, net: x.net });
@@ -320,7 +320,7 @@ export class WingmanViews {
       if (t.stocks.notPriced + t.futures.notPriced + t.other > 0) warnings.push('Some closed trades have no dollar result here (a multiplier the desk does not know, or a kind that is neither a stock nor a future).');
       if (t.futures.closedTrades) warnings.push('The daily stop in the rules file is written under Stocks: futures results are shown apart and are not counted against it.');
     }
-    const fills = section(now, tState, !t.read ? null : tidy({ dayCT: t.day, stocksToday: t.stocks, futuresToday: t.futures, closedTrades: t.closed.slice(-VIEW_LIMITS.trades).reverse().map(trade), fills: t.fills.slice(-VIEW_LIMITS.fills).reverse().map(fill), fillsToday: t.fills.length,
+    const fills = section(now, tState, !t.read ? null : tidy({ dayCT: t.day, stocksToday: t.stocks, futuresToday: t.futures, closedTrades: t.closed.slice(-VIEW_LIMITS.trades).reverse().map(trade), fills: t.fills.slice(-VIEW_LIMITS.fills).reverse().map(fill), fillsToday: t.fills.length, scope: s.scope,
       meaning: 'today is the Central calendar day. Fills are Schwab\'s executed trades, newest first. Closed trades are worked out flat to flat from the last ' + s.windowDays + ' days of fills, so a position opened earlier this week is paired correctly. The result counts closed trades only: an open losing position is not in it (Kevin\'s rule). stopReached and roomLeft compare the stocks result with the daily stop in his rules file.' }, { list: VIEW_LIMITS.fills }),
     tReason, { dataTimeMs: t.at, warnings, truncated: t.read && (t.fills.length > VIEW_LIMITS.fills || t.closed.length > VIEW_LIMITS.trades) });
     return { positions, fills };

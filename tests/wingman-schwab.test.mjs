@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { closedTrips, schwabFills, schwabPositions, schwabTime } from '../src/core/wingman.mjs';
 import { SchwabApi } from '../server/desk/schwab.mjs';
-import { ACCOUNT_LIMITS, SchwabAccountReader } from '../server/desk/schwab-account.mjs';
+import { ACCOUNT_LIMITS, SchwabAccountReader, accountEnding } from '../server/desk/schwab-account.mjs';
 import { WingmanViews } from '../server/desk/wingman.mjs';
 import { LIMITS } from '../server/desk/snapshot.mjs';
 
@@ -93,7 +93,7 @@ async function world() {
   await writeFile(join(runtime, 'desk', 'kevin-rules.md'), '## Stocks\n- Risk per trade: $250.\n- Position cap $25,000. Target 2:1.\n- Done for the day: -$500, counted on closed trades only.\n');
   const api = { accountNumbers: async () => { await w.gate; w.calls.push('ids'); if (w.fail) throw Error(w.fail); return w.numbers; }, accountsWithPositions: async () => { await w.gate; w.calls.push('positions'); if (w.fail) throw Error(w.fail); return w.accounts; },
     accountTrades: async (id, from, to) => { w.calls.push('trades ' + id.slice(0, 8) + ' ' + Math.round((to - from) / 86400e3) + 'd'); if (w.fail) throw Error(w.fail); return id.startsWith('HASHBBBB') ? w.trades : []; } };
-  w.reader = new SchwabAccountReader({ api: () => api, connected: () => w.connected, now: () => clock.now, log: t => w.logs.push(t), tickMs: 3600e3 });
+  w.reader = new SchwabAccountReader({ api: () => api, connected: () => w.connected, only: () => w.only ?? null, now: () => clock.now, log: t => w.logs.push(t), tickMs: 3600e3 });
   w.views = new WingmanViews({ desk: { runtime, schwabAccount: w.reader }, now: () => clock.now });
   w.settle = async () => { for (let i = 0; i < 10; i++) await new Promise(r => setImmediate(r)); };
   w.close = async () => { w.views.stop(); w.reader.stop(); await rm(runtime, { recursive: true, force: true }); };
@@ -150,5 +150,30 @@ test('a desk never signed in to accounts, and a rules file with no daily stop, a
     const f = (await w.views.build('positions')).sections.fills;
     assert.deepEqual([f.state, f.data.stocksToday.gross, f.data.stocksToday.dailyStop, f.data.stocksToday.stopReached], ['ok', -500, null, null]); assert.ok(f.warnings.some(x => /does not state the daily stop \(not written yet\)/.test(x)));
     const none = new WingmanViews({ desk: { runtime: w.runtime }, now: () => w.clock.now }), off = (await none.build('positions')).sections; assert.deepEqual([off.positions.reason, off.fills.reason], ['no-account-reader', 'no-account-reader']);
+  } finally { await w.close(); }
+});
+
+test('one account only (Kevin: "only the IRA account"): the others are never read into anything, and a missing choice shows nothing', async () => {
+  assert.deepEqual([accountEnding('633'), accountEnding(' 2222 '), accountEnding(''), accountEnding(null), accountEnding(633), accountEnding('6'), accountEnding('63x'), accountEnding('123456789')], ['633', '2222', null, null, null, null, null, null]);
+  const w = await world();
+  try {
+    const { views, reader, clock } = w, read = async () => { clock.now += 31e3; await reader.tick(); return (await views.build('positions')).sections; };
+    // The trading account only: its future, its fills; the other account's stock position is not there.
+    w.only = '4444'; await views.build('positions'); await w.settle();
+    let s = (await views.build('positions')).sections;
+    assert.deepEqual(w.calls, ['positions', 'ids', 'trades HASHBBBB 10d'], 'the other two accounts are never asked for their trades');
+    assert.deepEqual([s.positions.state, s.positions.data.accountsRead, s.positions.data.scope, s.positions.data.rows.map(r => r.symbol), s.fills.data.fillsToday, s.fills.data.stocksToday.gross, s.fills.data.scope], ['ok', 1, 'one account, chosen by Kevin', ['/MNQZ26'], 7, -500, 'one account, chosen by Kevin']);
+    // The choice changes to the account that only holds a stock: everything read under the old choice is forgotten at once.
+    w.only = '2222'; s = await read();
+    assert.deepEqual([s.positions.data.rows.map(r => r.symbol), s.positions.data.accountsRead, s.fills.state, s.fills.data.fillsToday, s.fills.data.closedTrades, s.fills.data.stocksToday.closedTrades, s.fills.data.stocksToday.stopReached], [['ZZZT'], 1, 'ok', 0, [], 0, null]);
+    assert.deepEqual(w.calls.slice(3), ['positions', 'ids', 'trades HASHAAAA 10d']);
+    // An ending no linked account has: nothing is shown, in plain words; the other accounts are not used in its place.
+    w.only = '9999'; const before = w.calls.length; s = await read();
+    assert.deepEqual([s.positions.state, s.positions.reason, s.positions.data, s.fills.state, s.fills.data], ['unavailable', 'schwab-not-answering', null, 'unavailable', null]);
+    assert.match(s.positions.warnings[0], /the one Schwab account Kevin chose is not among the linked accounts, so nothing is shown/); assert.deepEqual(w.calls.slice(before), ['positions', 'ids'], 'no trades are asked for');
+    assert.equal(/9999|4444|2222/.test(JSON.stringify(s) + w.logs.join(' ')), false, 'the ending is never echoed to a reply or the log');
+    // No choice: every linked account, said so.
+    w.only = null; s = await read(); assert.deepEqual([s.positions.data.accountsRead, s.positions.data.scope, s.positions.data.count], [3, 'every linked account', 2]);
+    assert.equal(SECRETS.test(JSON.stringify(s)), false);
   } finally { await w.close(); }
 });
