@@ -22,7 +22,7 @@ Each window's market store (`src/desk/store.ts`) keeps, per watched market:
 Session-length data that is kept whole and grows with the session (it is what the charts show): the tape (typed arrays, outside the JS heap), late prints' source times, chart bars and their footprint cells. Per-print source fields stay at the newest 50,000 prints per market (`TAPE_META_KEEP`), the per-order feed at its window (`ORDER_KEEP` / `ORDER_SPAN_US`).
 
 <a id="settings"></a>
-## Display settings and legend (F12.02)
+## Display settings (F12.02)
 
 Chart → Heatmap → Heatmap settings… (or right-click HEAT). Saved per chart; older charts get these defaults.
 
@@ -33,12 +33,12 @@ Chart → Heatmap → Heatmap settings… (or right-click HEAT). Saved per chart
 | Saturation | Automatic: the chosen percentile (default 98.5) of the visible sizes ÷ contrast. Fixed: the set size ÷ contrast. |
 | Value at a price | Bid size else ask (built behaviour), bid + ask, larger side, bid only, ask only. |
 | Size filter | Smallest / largest shown. **Hidden**: drawn transparent but still in the automatic saturation. **Removed**: not drawn and not in the saturation. |
-| Book levels drawn | All recorded levels (default), market by price only, or market by order only (beyond each column's recorded MBP range; columns from before MBO was ready have none — never filled from later data). Residuals batch 2; the legend names it. |
+| Book levels drawn | All recorded levels (default), market by price only, or market by order only (beyond each column's recorded MBP range; columns from before MBO was ready have none — never filled from later data). Residuals batch 2. |
 | Depth limit | N ticks from each sample's own best bid (down) and best ask (up); 0 = every recorded level. |
 | Price resolution | k ticks per row, sizes summed, row keyed by its lowest tick. |
 | Time resolution | Automatic (250 ms under 30 min visible, else 2 s), 250 ms, 2 s, or 5 s / 15 s / 1 min buckets whose value is the largest, mean (absent = 0) or last sample. |
 
-The legend (top right of the plot) states the unit (resting contracts, displayed size), the side rule, the resolution and aggregation, the size that gets the top colour and how it was set, what the filter does, and the depth rule.
+No legend box is drawn on the plot (removed 2026-11-16, Kevin's decision) and there is no setting for one; a saved chart that still carries a legend setting loads normally without it. The values are resting contracts (displayed size); the rules above are read in the settings window.
 
 <a id="flow"></a>
 ## Liquidity added / removed (F12.03)

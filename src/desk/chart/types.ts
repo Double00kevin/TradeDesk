@@ -32,7 +32,7 @@ export type Drawing = {
  */
 export type HeatmapSettings = { enabled: boolean; contrast: number; opacity: number; palette: string; scale: 'log' | 'sqrt' | 'linear'; saturation: 'auto' | 'fixed'; satPct: number; satFixed: number;
   sides: 'bidFirst' | 'sum' | 'max' | 'bid' | 'ask'; minSize: number; filterMode: 'hide' | 'remove'; maxSize: number; depthTicks: number; priceRows: number;
-  timeRes: string; timeAgg: 'max' | 'mean' | 'last'; legend: boolean; coverage: boolean; regime: boolean; smoothing: 'none' | 'ema' | 'sma'; smoothN: number;
+  timeRes: string; timeAgg: 'max' | 'mean' | 'last'; coverage: boolean; regime: boolean; smoothing: 'none' | 'ema' | 'sma'; smoothN: number;
   flow: { depthTicks: number; side: 'both' | 'bid' | 'ask'; reset: 'session' | 'none' | 'anchor'; decaySec: number; anchorUs: number; series?: string } };
 export type StudyConfig = { id: string; type: string; enabled: boolean; settings: Record<string, any>; name?: string; hidden?: boolean; labels?: boolean;
   styles?: Record<string, { color?: string; width?: number; dash?: number; show?: boolean }>; placeholder?: boolean };

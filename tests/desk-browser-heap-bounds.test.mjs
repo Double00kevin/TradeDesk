@@ -139,7 +139,7 @@ test('chart heatmap over coarse columns: the image is pixel for pixel the one dr
       const pixels = [];
       for (const coarse of [full, live.coarse]) {
         const root = doc.createElement('div'); root.clientWidth = 640 + variant * 31; root.clientHeight = 400; doc.body.append(root);
-        const hs = readHeatSettings({ enabled: true, legend: false, coverage: false, regime: false, timeRes: 'coarse', ...extra }).settings;
+        const hs = readHeatSettings({ enabled: true, coverage: false, regime: false, timeRes: 'coarse', ...extra }).settings;
         const c = new Chart(root, { ...defaultChartConfig(), spec: { kind: 'time', seconds: 60 }, historyDays: 0, panes: [], profiles: [], studies: [], autoScale: false, scaleView: { top: 20040, tickPx: 3 + variant }, heatmap: hs }, { requestHistory: async () => [], onConfig() {} });
         const tape = new Tape(64); for (let k = 0; k < full.length; k += 7) tape.push(full[k].t * 1000, 20000 + (k % 9) - 4, 1, k % 2 ? 1 : -1);
         const store = new MarketStore('sim|CME:ESZ6');

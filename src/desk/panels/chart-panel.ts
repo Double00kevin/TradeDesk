@@ -868,7 +868,7 @@ export function createChartPanel(ctx: DeskContext, state: any, doc: Document, ti
       { key: 'timeRes', label: 'Time resolution', type: 'select', options: [['auto', 'Automatic (250 ms under 30 min visible, else 2 s)'], ['fine', '250 ms (last 30 minutes only)'], ['coarse', '2 s (whole session)'], ['5s', '5 s buckets'], ['15s', '15 s buckets'], ['60s', '1 min buckets']] },
       { key: 'timeAgg', label: 'Bucket value', type: 'select', options: [['max', 'Largest sample'], ['mean', 'Mean of samples'], ['last', 'Last sample']] },
       HEAT_BOOK_FIELD,
-      { key: 'legend', label: 'Legend (units, saturation, filter)', type: 'toggle' }, { key: 'coverage', label: 'Show coverage gaps (no depth / stale book)', type: 'toggle' }, { key: 'regime', label: 'TD Regime strip', type: 'toggle' },
+      { key: 'coverage', label: 'Show coverage gaps (no depth / stale book)', type: 'toggle' }, { key: 'regime', label: 'TD Regime strip', type: 'toggle' },
       { key: 'smoothing', label: 'Book speed / spread panes: smoothing', type: 'select', options: [['none', 'None'], ['ema', 'Exponential'], ['sma', 'Simple moving average']], hint: 'A bar containing a heat gap is left empty and the smoothing restarts after it.' },
       { key: 'smoothN', label: 'Smoothing length (bars)', type: 'number', min: 2, max: 200, step: 1 },
       { key: 'flowDepth', label: 'Liquidity flow: ticks from the best bid / ask', type: 'number', min: 1, max: 400, step: 1 },

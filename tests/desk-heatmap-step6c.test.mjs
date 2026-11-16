@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { Tape, FLAG } from '../src/core/tape.mjs';
 import { HeatSeries } from '../src/core/heatmap.mjs';
 import { RegimeTracker, classifyMinute, nearDepth, smoothSeries, heatGaps, median } from '../src/core/regime.mjs';
-import { readHeatSettings, projectColumn, heatScale, aggregate, heatLegend, heatCoverage, levelValue, chooseResolution } from '../src/core/heat-view.mjs';
+import { readHeatSettings, projectColumn, heatScale, aggregate, heatCoverage, levelValue, chooseResolution } from '../src/core/heat-view.mjs';
+import * as heatView from '../src/core/heat-view.mjs';
 import { FlowTracker, flowBars } from '../src/core/heat-flow.mjs';
 import { signalEvidence, cumulativeSignalSeries, SIGNAL_RULES_VERSION as MODEL_RULES } from '../src/core/signal-models.mjs';
 import { SignalEngine, SIGNAL_RULES_VERSION } from '../server/desk/signals.mjs';
@@ -134,7 +135,7 @@ test('smoothing with gaps (F12.04): EMA/SMA restart after a gap bar; empty bars 
   assert.deepEqual(smoothSeries([1, null, 3], null, { kind: 'none' }), [1, null, 3]);
 });
 
-test('heat display rules (F12.02): depth limit, price rows, side rule, hide vs remove filter, scale and legend', () => {
+test('heat display rules (F12.02): depth limit, price rows, side rule, hide vs remove filter, scale; no legend', () => {
   const lv = new Map([[98, [5, 0]], [99, [10, 0]], [100, [20, 0]], [101, [0, 7]], [102, [0, 3]], [103, [0, 50]]]);
   const base = readHeatSettings({}).settings;
   // Depth 2 ticks from the best bid (100) / ask (101): bids 99, 100; asks 101, 102. Rows of 2 ticks: 98 (99), 100 (100 + 101), 102.
@@ -151,8 +152,10 @@ test('heat display rules (F12.02): depth limit, price rows, side rule, hide vs r
   assert.equal(sc.sat, 99); assert.equal(sc.level(9), 128); assert.equal(sc.level(1e6), 255); assert.equal(sc.level(0), 1);
   assert.equal(heatScale(values, { ...base, scale: 'linear' }).level(49.5), 128);
   assert.equal(heatScale([], { ...base, saturation: 'fixed', satFixed: 400, contrast: 2 }).sat, 200);
-  const legend = heatLegend({ ...base, minSize: 5 }, sc, { which: 'coarse', resMs: 2000, bucketMs: 2000 });
-  assert.match(legend[0], /resting contracts/); assert.match(legend[1], /2 s samples \(coarse\)/); assert.match(legend[2], /top colour at ≥ 99 \(98\.5th percentile/); assert.match(legend[3], /hidden \(still in the scale\)/);
+  // The legend box is gone (Kevin, 2026-11-16): no legend builder, no legend setting; a saved layout that still carries one loads without it.
+  assert.equal(heatView.heatLegend, undefined);
+  assert.equal('legend' in base, false);
+  for (const saved of [true, false]) { const old = readHeatSettings({ enabled: true, legend: saved }); assert.equal('legend' in old.settings, false); assert.deepEqual(old.problems, []); assert.equal(old.settings.enabled, true); }
   // Reader: out-of-range values are replaced and named.
   const bad = readHeatSettings({ contrast: 50, palette: 'nope', depthTicks: -3, flow: { decaySec: 'x' } });
   assert.equal(bad.settings.contrast, 1); assert.equal(bad.settings.palette, 'theme'); assert.equal(bad.settings.depthTicks, 0);

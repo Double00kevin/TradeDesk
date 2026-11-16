@@ -8,10 +8,10 @@ import { FLAG, Tape } from '../../core/tape.mjs';
 import { inspectBar, inspectionHtml, type BarInspection, type StudyAt } from './inspect';
 import { pointsNeeded, channelLine, lineTickAt, fibRetracement, fibProjection, fanRays, rewardRisk, firstTouch, boxProfile, type Pt } from './drawings';
 import type { MarketStore, GexResult } from '../store';
-import { readHeatSettings, chooseResolution, heatScaleOf, heatLegend, heatCoverage, HeatFrames, HEAT_ROW_FILTERED, HEAT_ROW_ASK } from '../../core/heat-view.mjs';
+import { readHeatSettings, chooseResolution, heatScaleOf, heatCoverage, HeatFrames, HEAT_ROW_FILTERED, HEAT_ROW_ASK } from '../../core/heat-view.mjs';
 import { smoothSeries } from '../../core/regime.mjs';
 import { flowBars, FLOW_LABELS } from '../../core/heat-flow.mjs';
-import { regimeOf, regimeDisplayOf, flowOf, paletteLuts, lutColor, regimeCellPaint } from './heat-derived';
+import { regimeOf, regimeDisplayOf, flowOf, paletteLuts, regimeCellPaint } from './heat-derived';
 import { regimeDisplayText, REGIME_STATES } from '../../core/regime.mjs';
 import { formatTick, formatVolume, toTick, gridBands } from '../../core/instrument.mjs';
 import { bandOrdinal, ordinalIndex, snapToBand, bandStepLcm } from '../../core/band-grid.mjs';
@@ -1384,12 +1384,12 @@ export class Chart {
   }
   /**
    * Heatmap coverage (shaded: no depth recorded / no samples / stale book), the TD Regime strip along the plot's bottom
-   * edge (one cell per completed minute, "no data" grey, warming hatched) with its status label, and the legend
-   * (units, aggregation, saturation, filter, depth). Inspection hook: canvas.dataset.heat (browser checks).
+   * edge (one cell per completed minute, "no data" grey, warming hatched) with its status label. No legend box is drawn
+   * (removed 2026-11-16). Inspection hook: canvas.dataset.heat (browser checks).
    */
   private drawHeatDecor(a: number, b: number) {
     const ctx = this.ctx, t = theme(), L = this.layout, hs = this.config.heatmap, s = this.store!;
-    const t0 = this.timeForX(0), t1 = this.timeForX(L.plot.w), inspect: any = { coverage: [], regime: null, legend: [] };
+    const t0 = this.timeForX(0), t1 = this.timeForX(L.plot.w), inspect: any = { coverage: [], regime: null };
     if (hs.coverage) {
       const cov = heatCoverage(s, t0 / 1000, t1 / 1000);
       ctx.save(); ctx.font = FONT_SMALL; ctx.textBaseline = 'top';
@@ -1410,17 +1410,6 @@ export class Chart {
       ctx.restore();
     }
     if (hs.regime) { const r = this.regimeNow(); if (r) inspect.regime = r.digest; } // drawn in its own band under the plot (drawRegimeStrip)
-    if (hs.legend && this.heatInfo) {
-      const lines = heatLegend(hs, this.heatInfo.scale, this.heatInfo.res), luts = this.heatLuts();
-      inspect.legend = lines;
-      ctx.save(); ctx.font = FONT_SMALL;
-      const wMax = Math.min(L.plot.w - 8, Math.max(...lines.map(l => ctx.measureText(l).width)) + 12), lh = 12, x = L.plot.w - wMax - 4, y = 42; // below the readout line
-      ctx.fillStyle = rgba(t.chartBg, 0.82); ctx.fillRect(x, y, wMax, lh * lines.length + 14);
-      const bar = luts.bid ? [luts.bid, luts.ask!] : [luts.lut];
-      bar.forEach((lut, k) => { const bw = (wMax - 12) / bar.length; for (let i = 0; i < 64; i++) { ctx.fillStyle = lutColor(lut, Math.round(1 + i * 254 / 63)); ctx.fillRect(x + 6 + k * bw + i * bw / 64, y + 4, bw / 64 + 0.5, 6); } });
-      ctx.fillStyle = t.textDim; ctx.textBaseline = 'top'; lines.forEach((l, i) => ctx.fillText(l, x + 6, y + 12 + i * lh));
-      ctx.restore();
-    }
     void a; void b;
     this.canvas.dataset.heat = JSON.stringify({ ...inspect, drawn: this.heatInfo?.drawn ?? 0, res: this.heatInfo?.res ? { which: this.heatInfo.res.which, bucketMs: this.heatInfo.res.bucketMs } : null, sat: this.heatInfo?.scale?.sat ?? null });
   }

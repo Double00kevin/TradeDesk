@@ -303,7 +303,7 @@ test('round 7 #7 — heatmap coverage: the gap label ("no depth samples (gap)" /
   const d = day([...base(15), { skip: [5, 50] }, ...base(4)]), s = await storeOf(d);
   s.sessionStart = segmentStart('CME', B) * 1000;
   const root = doc.createElement('div'); root.clientWidth = 1400; root.clientHeight = 500; doc.body.append(root);
-  const c = new Chart(root, { ...defaultChartConfig(), historyDays: 0, panes: [], profiles: [], studies: [], heatmap: readHeatSettings({ enabled: true }).settings, autoScale: false, scaleView: { top: 1100, tickPx: 10 } },
+  const c = new Chart(root, { ...defaultChartConfig(), historyDays: 0, panes: [], profiles: [], studies: [], heatmap: readHeatSettings({ enabled: true, legend: true }).settings, autoScale: false, scaleView: { top: 1100, tickPx: 10 } }, // legend: true = an older saved layout
     { requestHistory: async () => [], onConfig() {}, dataClockUs: () => at(20) * 1000 });
   const ops = []; const ctx0 = c.ctx;
   c.ctx = new Proxy(ctx0, { get: (o, k) => k === 'fillRect' ? (x, y, w, h) => ops.push({ op: 'rect', x, y, w, h, style: o.fillStyle }) : k === 'fillText' ? (t, x, y) => ops.push({ op: 'text', s: String(t), x, y, style: o.fillStyle }) : k === 'measureText' ? t => ({ width: String(t).length * 5 }) : typeof o[k] === 'function' ? o[k].bind(o) : o[k], set: (o, k, v) => { o[k] = v; return true; } });
@@ -312,6 +312,11 @@ test('round 7 #7 — heatmap coverage: the gap label ("no depth samples (gap)" /
     const heat = JSON.parse(c.canvas.dataset.heat), labels = heat.coverageLabels;
     assert.ok(heat.coverage.some(g => g.kind === 'no samples'), 'the gap is in the coverage');
     assert.ok(labels?.length >= 1, 'a gap label');
+    // The legend box is gone (Kevin, 2026-11-16), also for a saved layout that still carries legend: true: no legend in the
+    // inspection hook and none of its lines drawn.
+    assert.equal('legend' in heat, false, 'no legend in the inspection hook');
+    assert.ok(heat.drawn > 0, 'the heatmap itself is drawn');
+    assert.deepEqual(ops.filter(o => o.op === 'text' && /resting contracts|top colour at|size filter|^depth: |samples \(|^book: /.test(o.s)).map(o => o.s), [], 'no legend line is drawn');
     for (const [text, x] of labels) {
       const ti = ops.findIndex(o => o.op === 'text' && o.s === text && Math.round(o.x) === x), txt = ops[ti], chip = ops[ti - 1];
       assert.ok(ti > 0); assert.equal(txt.style, '#d9d9d9', 'the text colour (Deep Dark), not the dim grey');

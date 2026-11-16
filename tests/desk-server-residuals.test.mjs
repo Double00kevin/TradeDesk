@@ -15,7 +15,7 @@ import { REPLAY_ENGINE_VERSION, REPLAY_ENGINE_SOURCES } from '../server/desk/key
 import { GexService, fopCaptureKey } from '../server/desk/gex.mjs';
 import { normaliseChain, usEquityDayRow, SchwabHoursProvider } from '../server/desk/schwab.mjs';
 import { heatLevelSource, HeatCursor } from '../src/core/heatmap.mjs';
-import { projectColumn, readHeatSettings, heatLegend } from '../src/core/heat-view.mjs';
+import { projectColumn, readHeatSettings } from '../src/core/heat-view.mjs';
 import { packChain, unpackChain, chainContracts, PACK_FIELDS } from '../src/core/gex.mjs';
 import { Calendar } from '../src/core/calendar.mjs';
 import { tickTable, ticksBetween } from '../src/core/reference.mjs';
@@ -114,7 +114,6 @@ test('heat source: each column carries the MBP range; levels outside it came fro
   assert.deepEqual(projectColumn(levels, s, col).rows.map(r => r[0]).sort((a, b) => a - b), [95, 110]);
   assert.deepEqual(projectColumn(levels, readHeatSettings({ book: 'mbp' }).settings, col).rows.map(r => r[0]).sort((a, b) => a - b), [100, 101, 102, 103, 104, 105]);
   assert.equal(readHeatSettings({ book: 'nonsense' }).settings.book, 'all');
-  assert.ok(heatLegend(s, null, null).some(l => l.startsWith('book: market-by-order levels only')));
   // No MBO in use: no m (every level MBP); a column without m projects as MBP.
   const p = bookMarket(false), c2 = p.sampleHeat(1000);
   assert.equal(c2.m, undefined); assert.equal(heatLevelSource(c2, 95), 'mbp');

@@ -236,7 +236,7 @@ test('chart heatmap: the kept, partly repainted image is pixel for pixel the ima
     for (const [variant, extra] of [[0, {}], [1, { sides: 'sum', priceRows: 2, minSize: 4 }], [2, { palette: 'sides', depthTicks: 25, filterMode: 'remove', minSize: 3 }], [3, { timeRes: '5s', timeAgg: 'mean', saturation: 'fixed', satFixed: 60 }]]) {
       const all = heatColumns(300 + variant, { n: 1500, half: 50 }), r = rng(900 + variant), t0 = all[0].t;
       const root = doc.createElement('div'); root.clientWidth = 700 + variant * 37; root.clientHeight = 420; doc.body.append(root);
-      const hs = readHeatSettings({ enabled: true, legend: false, coverage: false, regime: false, ...extra }).settings;
+      const hs = readHeatSettings({ enabled: true, coverage: false, regime: false, ...extra }).settings;
       const c = new Chart(root, { ...defaultChartConfig(), spec: { kind: 'time', seconds: 15 }, historyDays: 0, panes: [], profiles: [], studies: [], autoScale: false, scaleView: { top: 1030, tickPx: 5 + variant }, heatmap: hs }, { requestHistory: async () => [], onConfig() {} });
       const store = new MarketStore('sim|CME:ESZ6'), tape = new Tape(64);
       const inst = { key: 'CME:ESZ6', exchange: 'CME', symbol: 'ESZ6', tickSize: 0.25, priceDecimals: 2, pointValue: 50, currency: 'USD' };

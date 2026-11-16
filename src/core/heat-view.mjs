@@ -23,7 +23,7 @@ export const HEAT_DEFAULTS = Object.freeze({
   enabled: false, contrast: 1, opacity: 0.9,
   palette: 'theme', scale: 'log', saturation: 'auto', satPct: 98.5, satFixed: 500,
   sides: 'bidFirst', minSize: 0, filterMode: 'hide', maxSize: 0, depthTicks: 0, priceRows: 1,
-  timeRes: 'auto', timeAgg: 'max', legend: true, coverage: true, regime: true, book: 'all',
+  timeRes: 'auto', timeAgg: 'max', coverage: true, regime: true, book: 'all',
   smoothing: 'none', smoothN: 3,
   flow: { depthTicks: 10, side: 'both', reset: 'session', decaySec: 0, anchorUs: 0, series: 'net' },
 });
@@ -48,7 +48,8 @@ export function readHeatSettings(raw = {}) {
     sides: pick(r.sides, ['bidFirst', 'sum', 'max', 'bid', 'ask'], D.sides), minSize: num(r.minSize, 0, 1e9, D.minSize, p, 'minimum size'), filterMode: pick(r.filterMode, ['hide', 'remove'], D.filterMode),
     maxSize: num(r.maxSize, 0, 1e9, D.maxSize, p, 'maximum size'), depthTicks: Math.round(num(r.depthTicks, 0, 10000, D.depthTicks, p, 'depth limit')), priceRows: Math.round(num(r.priceRows, 1, 1000, D.priceRows, p, 'price row size')),
     timeRes: pick(r.timeRes, TIME_RES, D.timeRes), timeAgg: pick(r.timeAgg, ['max', 'mean', 'last'], D.timeAgg),
-    legend: r.legend !== false, coverage: r.coverage !== false, regime: r.regime !== false,
+    // No legend setting (the legend box was removed 2026-11-16): a saved `legend` value is read past and dropped.
+    coverage: r.coverage !== false, regime: r.regime !== false,
     // Which book's levels are drawn (server-residuals): all, MBP only or MBO only, by each column's recorded MBP range (heatLevelSource).
     book: pick(r.book, ['all', 'mbp', 'mbo'], D.book),
     smoothing: pick(r.smoothing, ['none', 'ema', 'sma'], D.smoothing), smoothN: Math.round(num(r.smoothN, 2, 200, D.smoothN, p, 'smoothing length')),
@@ -313,18 +314,6 @@ function indexOfColumn(cols, col) {
   while (lo <= hi) { const mid = (lo + hi) >> 1; if (cols[mid].t < col.t) lo = mid + 1; else if (cols[mid].t > col.t) hi = mid - 1; else { for (let k = mid; k >= 0 && cols[k].t === col.t; k--) if (cols[k] === col) return k; for (let k = mid + 1; k < cols.length && cols[k].t === col.t; k++) if (cols[k] === col) return k; return -1; } }
   return -1;
 }
-/** The legend lines: unit, side rule, aggregation, saturation and what the filter does (F12.02). */
-export function heatLegend(s, scale, res) {
-  const sideText = { bidFirst: 'bid size, else ask size', sum: 'bid + ask size', max: 'larger of bid / ask', bid: 'bid size only', ask: 'ask size only' }[s.sides];
-  const unit = 'resting contracts (displayed size' + (s.priceRows > 1 ? ', ' + s.priceRows + ' ticks per row summed' : '') + ')';
-  const agg = res ? (res.bucketMs > res.resMs ? (res.bucketMs / 1000) + ' s buckets, ' + s.timeAgg + ' of ' + (res.resMs >= 1000 ? res.resMs / 1000 + ' s' : res.resMs + ' ms') + ' samples' : (res.resMs >= 1000 ? res.resMs / 1000 + ' s' : res.resMs + ' ms') + ' samples (' + res.which + ')') : '';
-  const sat = scale ? 'top colour at ≥ ' + Math.round(scale.sat).toLocaleString('en-US') + (s.saturation === 'auto' ? ' (' + s.satPct + 'th percentile of visible ÷ contrast)' : ' (fixed ÷ contrast)') + ', ' + s.scale + ' scale' : 'no visible levels';
-  const filt = !s.minSize && !s.maxSize ? 'no size filter' : 'size filter ' + (s.minSize ? '≥ ' + s.minSize : '') + (s.minSize && s.maxSize ? ' and ' : '') + (s.maxSize ? '≤ ' + s.maxSize : '') + ': others ' + (s.filterMode === 'hide' ? 'hidden (still in the scale)' : 'removed (not in the scale)');
-  const depth = s.depthTicks ? 'depth: ' + s.depthTicks + ' ticks from the best bid / ask of each sample' : 'depth: all recorded levels (±window of the sampled book)';
-  const book = s.book === 'mbp' ? 'book: market-by-price levels only (MBO levels beyond the MBP range left out)' : s.book === 'mbo' ? 'book: market-by-order levels only (beyond the MBP range; samples before MBO was ready have none)' : '';
-  return [unit + ' · ' + sideText, agg, sat, filt, depth, book].filter(Boolean);
-}
-
 /**
  * Coverage of the recorded depth over [t0Ms, t1Ms] (F12.01): intervals with no heat samples before the first column,
  * gaps between columns (> gapMs) and stale books (no updates for ≥ staleMs), each labelled; plus where fine columns
