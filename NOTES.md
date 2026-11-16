@@ -22,7 +22,8 @@ Rewrite this page in place. Keep it under 700 words. Claude trims it at the end 
 ## Decisions (Kevin)
 
 - Scanner parked (2026-11-13): thinkorswim's stays. Schwab has only top-10 lists ([findings](docs/SCHWAB_TRADER_API_REFERENCE.md#live-test-findings)).
-- Stock card (2026-11-14): no short interest (Schwab sends 0); futures show "stocks only". Day high matched Schwab's live (2026-11-16).
+- Stock card (2026-11-14): no short interest (Schwab sends 0); futures show "stocks only".
+- Stock charts (2026-11-16): volume from Schwab minute bars; snapshot books not stale; regime unproven. Restarts empty the heatmap. Moomoo: under review.
 - Working habits: one build per conversation; Claude leads, helpers do bounded pieces; every change reported with what was checked and not. Claude acts only when Kevin messages it. Scheduled (2026-11-16): read-only desk check, weekdays 5:45 AM CT, if the Claude app is open.
 - Chart gamma levels (2026-11-11): NQ from QQQ, ES from SPY, always; NDX/SPX route off.
 - Themes (2026-11-12): one fund per theme; Kevin’s own stock baskets later, quantum first.
@@ -34,6 +35,5 @@ Rewrite this page in place. Keep it under 700 words. Claude trims it at the end 
 1. **Watch panels.** Open: the exchange calendar ends 2028-01-02 (crypto futures 2027-01-03; 2027 times not yet re-read against CME's page); Nasdaq VOLD shows "bad data" (Schwab's up volume is junk; estimate undecided).
 2. **News, filings, halts, calendars.** Left as is (Kevin, 2026-11-16): no more news work unless he asks. News sounds only for press releases on Kevin's stocks; Benzinga's feed and FinancialJuice stay off. The DayTradingStrategies scanner stays in the browser. Stock Trader Network's X posts are hidden. X Squawk benched (2026-11-15): 20 accounts and token in `.env.x*`; weekdays 5:00 AM to 7:00 PM CT, about $21/mo; never passed to an AI.
 3. **Stock card.** In trial.
-4. **AI wingman.** On request, against Kevin's rules file (`runtime/desk/kevin-rules.md`); no balances, account numbers or X posts. Built 2026-11-15 ([views, connector](docs/SNAPSHOT_API.md#desk-views-view-the-ai-wingman-kevin-2026-11-15)): the summary covers every panel, his rules and share size; Schwab positions and fills, his trading account only (reads, never orders); Claude reads it through `scripts/desk/wingman-mcp.mjs`, Grok the same address. A first positions ask waits up to 8 s for a fresh read. Shelved (Kevin, 2026-11-15): the desk checking his setup checklists; asking Rithmic (only matters for futures). Later, if asked: gapper ranking, dilution detail.
-- Later: premarket high/low chart lines; event times on charts (shelved 2026-11-14; all futures and stocks when built); Kevin's small desk tweaks.
+4. **AI wingman.** On request, against Kevin's rules file (`runtime/desk/kevin-rules.md`); no balances, account numbers or X posts. Built 2026-11-15 ([views, connector](docs/SNAPSHOT_API.md#desk-views-view-the-ai-wingman-kevin-2026-11-15)): the summary covers every panel, his rules and share size; Schwab positions and fills, his trading account only (reads, never orders); Claude reads it through `scripts/desk/wingman-mcp.mjs`, Grok the same address. A first positions ask waits up to 8 s for a fresh read. Shelved (Kevin, 2026-11-15): the desk checking his setup checklists; asking Rithmic (only matters for futures).- Later: premarket high/low chart lines; event times on charts (shelved); Kevin's small desk tweaks.
 
