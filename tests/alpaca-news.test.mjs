@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { ALPACA_FEED, NEWS_FEEDS, alpacaItems, mergeNews, newsStore, stories } from '../src/core/news.mjs';
 import { NewsReader } from '../server/desk/news.mjs';
-import { ALPACA_CHECK, ALPACA_LATEST, ALPACA_STREAM, AlpacaNews, alpacaKeys } from '../server/desk/alpaca-news.mjs';
+import { ALPACA_LATEST, ALPACA_STREAM, AlpacaNews, alpacaKeys } from '../server/desk/alpaca-news.mjs';
 
 const SAMPLE = JSON.parse(readFileSync(new URL('./fixtures/news/alpaca.json', import.meta.url), 'utf8')), SAMPLED = Date.parse('2026-11-13T19:54:19Z');
 const settle = () => new Promise(r => setTimeout(r, 5));
@@ -103,46 +103,14 @@ test('a lost connection is tried again after 5 s, then 10 s; refused keys wait 1
   w.news.stop();
 });
 
-// The two-minute check (corrected 2026-11-16: a headline normally arrives on the connection about 78 s after its
-// created_at, and Alpaca's latest list shows it sooner, so "listed but not sent yet" is normal).
-const made = (id, createdMs) => ({ id, headline: 'Made-up ' + id, created_at: new Date(createdMs).toISOString(), symbols: ['ZZZT'], source: 'sample', url: 'https://example.com/n/' + id });
-
-test('every two minutes the latest headlines are asked again; a headline that is only late is left for the connection: no "missed", no new connection', async () => {
-  const w = world({ latest: () => SAMPLE }); w.news.start(); await settle(); const s = await w.signIn();
-  const check = async () => { w.clock.now += 120e3; await w.fire(120e3); }, handed = () => w.items.length;
-  await check(); assert.equal(w.calls.length, 2); assert.equal(handed(), 1, 'the fill after connecting is known: the check hands the desk nothing');
-  // Published 40 s ago, in Alpaca's list, not sent yet: normal. It comes down the connection a little later.
-  w.fresh = 1; const late = made(11, w.clock.now + 80e3); w.latest = () => ({ news: [late, ...SAMPLE.news] });
-  await check(); assert.equal(handed(), 1, 'not handed to the desk by the check');
-  s.say({ T: 'n', ...late }); assert.deepEqual([w.items.at(-1).list.map(x => x.id), w.items.at(-1).live], [[11], true], 'the connection delivers it, timed as live');
-  await check(); await check(); await check(); assert.equal(handed(), 2);
-  // A slow one: still not sent at the next check (3 min 40 s old), then it comes. Under 5 minutes old, so never "missed".
-  const slow = made(12, w.clock.now + 20e3); w.latest = () => ({ news: [slow, late, ...SAMPLE.news] });
-  await check(); await check(); assert.equal(handed(), 2, 'two checks have listed it, but it is not yet overdue');
-  s.say({ T: 'n', ...slow }); await check(); await check();
-  assert.equal(w.logs.some(t => /missed/.test(t)), false); assert.equal(w.sockets.length, 1, 'the connection stays'); assert.equal(handed(), 3);
-  assert.equal(w.states.at(-1)[0], 'ok'); w.news.stop();
-});
-
-test('a headline the connection never sends is missed once it is overdue at a later check: the check brings it and a new connection is opened', async () => {
+test('every two minutes the latest headlines are asked again; one the connection never sent means a new connection', async () => {
   const w = world({ latest: () => SAMPLE }); w.news.start(); await settle(); await w.signIn();
-  const check = async () => { w.clock.now += 120e3; await w.fire(120e3); };
-  assert.deepEqual(ALPACA_CHECK, { overdueMs: 300e3, remembered: 2000 });
-  // The connection has gone silent. One headline is published 10 s before a check and never arrives.
-  w.fresh = 1; const lost = made(21, w.clock.now + 110e3); w.latest = () => ({ news: [lost, ...SAMPLE.news] });
-  await check(); await check(); await check(); // 10 s, 2 min 10 s and 4 min 10 s old
-  assert.equal(w.items.length, 1); assert.equal(w.logs.some(t => /missed/.test(t)), false); assert.equal(w.sockets.length, 1, 'not overdue yet');
-  await check(); // 6 min 10 s old
-  assert.deepEqual([w.items.at(-1).list.map(x => x.id), w.items.at(-1).live], [[21], false], 'the check hands it to the desk, as a fill');
+  w.clock.now += 120e3; await w.fire(120e3); assert.equal(w.calls.length, 2); assert.equal(w.sockets.length, 1, 'nothing missed: the connection stays');
+  w.fresh = 1; w.clock.now += 120e3; await w.fire(120e3);
   assert.ok(w.logs.some(t => /missed 1 headline/.test(t))); assert.equal(w.sockets.length, 2, 'a new connection is opened'); assert.equal(w.sockets[0].closed, true);
-  await w.signIn(); await check(); assert.equal(w.items.filter(x => x.list.some(i => i.id === 21)).length, 2, 'brought once by the check (and once in the new connection\'s fill), never again');
-  // An old headline seen for the first time waits for the next check too; missed again inside 10 minutes: said, but no second new connection.
-  const old = made(22, w.clock.now - 600e3); w.latest = () => ({ news: [old, lost, ...SAMPLE.news] });
-  await check(); assert.equal(w.logs.filter(t => /missed/.test(t)).length, 1, 'first listed at this check: it may still be on its way');
-  await check(); assert.equal(w.logs.filter(t => /missed 1 headline/.test(t)).length, 2); assert.equal(w.sockets.length, 2, 'not again within 10 minutes');
-  // The desk already had it from another source: nothing new, so nothing is said.
-  w.fresh = 0; const known = made(23, w.clock.now - 600e3); w.latest = () => ({ news: [known] }); await check(); await check();
-  assert.equal(w.items.at(-1).list[0].id, 23); assert.equal(w.logs.filter(t => /missed/.test(t)).length, 2);
+  await w.signIn(); w.clock.now += 120e3; await w.fire(120e3); assert.equal(w.sockets.length, 2, 'not again within 10 minutes');
+  w.clock.now = Date.parse('2026-11-13T19:54:20Z'); w.fresh = 0; w.latest = () => SAMPLE; await w.fire(120e3);
+  assert.deepEqual(w.items.at(-1).list.map(x => x.id), [900000003, 900000002, 900000001], 'a headline under 30 s old may still be on its way: not counted as missed');
   w.latest = () => 500; await w.fire(120e3); assert.ok(w.logs.some(t => /latest headlines not read: http 500/.test(t))); assert.equal(w.states.at(-1)[0], 'ok', 'a failed check alone does not mark the source');
   w.news.stop();
 });

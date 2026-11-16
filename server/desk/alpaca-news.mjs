@@ -6,15 +6,6 @@
 // latest headlines are asked for once when it connects, to fill what was missed; and every two minutes the same
 // question is asked again as a check, so a connection that has gone silent without closing is found and replaced.
 //
-// What the check counts as missed (corrected 2026-11-16). Alpaca's latest list shows a headline before the live
-// connection sends it: measured live, a headline normally arrives about 78 s (median) after its created_at. So a
-// headline in the list that the connection has not sent yet is usually just on its way. It is missed only when both
-// are true: it was already in the list at an earlier check (two minutes or more ago) and still has not come, and it is
-// more than 5 minutes old (about four times the normal delay, to leave room for the slow ones). Until then the check
-// leaves it for the connection to deliver and does not hand it to the desk. A missed headline is handed to the desk,
-// and the connection is replaced (at most once in 10 minutes). A silent connection is so found 5 to 7 minutes after
-// the first headline it failed to send.
-//
 // The keys are read from a file outside git (.env.alpaca: ALPACA_KEY=..., ALPACA_SECRET=...) each time the desk
 // connects, so new keys need no restart. They are never logged.
 
@@ -22,9 +13,6 @@ import { readFile } from 'node:fs/promises';
 
 export const ALPACA_STREAM = 'wss://stream.data.alpaca.markets/v1beta1/news';
 export const ALPACA_LATEST = 'https://data.alpaca.markets/v1beta1/news?limit=50&sort=desc&include_content=false';
-/** overdueMs: a headline the connection has not sent is "missed" only when older than this. remembered: headline ids kept, to know what has come. */
-export const ALPACA_CHECK = Object.freeze({ overdueMs: 300e3, remembered: 2000 });
-const idOf = x => String(x?.id ?? x?.url ?? x?.headline ?? '');
 const REFUSED = { 402: 'Alpaca refused the keys', 404: 'Alpaca did not answer the sign-in in time', 406: 'Alpaca allows one connection at a time and another is open', 409: 'this Alpaca plan does not include live news' };
 
 /** The two keys out of the file's text, either way round (the key starts "PK" or "AK"); null when one is missing. */
@@ -44,10 +32,7 @@ export class AlpacaNews {
   constructor({ keys, onItems, onState = () => {}, WebSocket = globalThis.WebSocket, fetch = (...a) => globalThis.fetch(...a), now = () => Date.now(), log = text => console.log(text), checkMs = 120e3, retryMs = 5000, setTimer = setTimeout, clearTimer = clearTimeout }) {
     Object.assign(this, { keys, onItems, onState, WebSocket, fetch, now, log, checkMs, retryMs, setTimer, clearTimer });
     this.ws = null; this.running = false; this.wait = retryMs; this.retry = null; this.check = null; this.signedIn = false; this.auth = null; this.replacedAt = 0; this.state = '';
-    this.got = new Set(); this.waiting = new Map(); // ids the desk has been handed; id → { item, since } listed by a check but not sent yet
   }
-  /** Remember that the desk has been handed these headlines (the oldest ids are forgotten past the limit). */
-  know(list) { for (const x of list) { const id = idOf(x); this.got.add(id); this.waiting.delete(id); } while (this.got.size > ALPACA_CHECK.remembered) this.got.delete(this.got.values().next().value); }
   start() { if (this.running) return; this.running = true; void this.connect(); }
   stop() { this.running = false; this.clearTimer(this.retry); this.clearTimer(this.check); this.retry = this.check = null; this.drop(); }
   drop() { const ws = this.ws; this.ws = null; this.signedIn = false; if (ws) { ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null; try { ws.close(); } catch { /* already closed */ } } }
@@ -77,7 +62,7 @@ export class AlpacaNews {
       else if (m?.T === 'subscription') { this.signedIn = true; this.wait = this.retryMs; this.log('[news] Alpaca live headlines connected'); this.say('ok'); void this.latest(false); this.schedule(); }
       else if (m?.T === 'error') { const why = REFUSED[m.code] || 'Alpaca answered: ' + String(m.msg || m.code).slice(0, 80); this.drop(); this.say('error', why + '; trying again in ' + (m.code === 402 || m.code === 409 ? '10 minutes' : 'a minute')); this.again(m.code === 402 || m.code === 409 ? 600e3 : 60e3); }
     }
-    if (news.length) { this.know(news); this.onItems(news, true); if (this.signedIn) this.say('ok'); }
+    if (news.length) { this.onItems(news, true); if (this.signedIn) this.say('ok'); }
   }
   schedule() { this.clearTimer(this.check); this.check = this.setTimer(() => { this.check = null; if (this.running && this.signedIn) void this.latest(true).then(() => { if (this.running && this.signedIn) this.schedule(); }); }, this.checkMs); }
 
@@ -87,16 +72,8 @@ export class AlpacaNews {
       const r = await this.fetch(ALPACA_LATEST, { headers: { 'APCA-API-KEY-ID': this.auth.key, 'APCA-API-SECRET-KEY': this.auth.secret, accept: 'application/json' }, signal: AbortSignal.timeout(20000) });
       if (!r.ok) throw new Error('http ' + r.status);
       const list = (await r.json())?.news; if (!Array.isArray(list)) throw new Error('the reply was not the headline list');
-      let fresh = 0;
-      if (!checking) { this.know(list); this.onItems(list, false); }
-      else {
-        // A listed headline the connection has not sent is usually still on its way (see the top of this file): it
-        // waits here, and is missed only if a later check still finds it not sent and it is by then clearly overdue.
-        const now = this.now(), missed = [];
-        for (const x of list) { const id = idOf(x); if (!this.got.has(id) && !this.waiting.has(id)) this.waiting.set(id, { item: x, since: now }); }
-        for (const w of this.waiting.values()) if (w.since < now && now - (Date.parse(w.item.created_at) || w.since) > ALPACA_CHECK.overdueMs) missed.push(w.item);
-        if (missed.length) { this.know(missed); fresh = this.onItems(missed, false) || 0; }
-      }
+      // A headline published in the last 30 s may simply not have come down the connection yet.
+      const fresh = this.onItems(checking ? list.filter(x => this.now() - Date.parse(x.created_at) > 30e3) : list, false) || 0;
       if (this.signedIn) this.say('ok');
       if (checking && fresh && this.signedIn) {
         this.log('[news] Alpaca\'s live connection missed ' + fresh + ' headline(s); the two-minute check brought them');
