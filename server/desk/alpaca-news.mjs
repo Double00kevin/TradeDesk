@@ -8,6 +8,11 @@
 //
 // The keys are read from a file outside git (.env.alpaca: ALPACA_KEY=..., ALPACA_SECRET=...) each time the desk
 // connects, so new keys need no restart. They are never logged.
+//
+// Evidence (2026-11-16): it counts, in memory since the desk started, how each headline reached it: by the live
+// connection, first by the fill after a connect, or first by the two-minute check; how late the live ones were; and how
+// many live frames could not be read. One line, "[news] Alpaca arrivals: ...", goes to the desk log every 30 minutes
+// and at shutdown. Counting only: nothing about when or how headlines are handed on depends on it. No headline text.
 
 import { readFile } from 'node:fs/promises';
 
@@ -24,17 +29,39 @@ export function alpacaKeys(text) {
 }
 export const readAlpacaKeys = file => readFile(file, 'utf8').then(alpacaKeys, () => null);
 
+/** A headline's own time: when it was published, or when it was last changed if that is later. NaN when it carries neither. */
+export function headlineTime(x) { const t = [Date.parse(x?.created_at), Date.parse(x?.updated_at)].filter(Number.isFinite); return t.length ? Math.max(...t) : NaN; }
+const clockCT = ms => ms ? new Date(ms).toLocaleTimeString('en-US', { timeZone: 'America/Chicago', hourCycle: 'h23' }) + ' CT' : 'never';
+const seconds = ms => Math.round(ms / 1000) + ' s';
+
 export class AlpacaNews {
   /**
    * keys(): the two keys or null. onItems(list, live): Alpaca's headline objects; returns how many were new to the desk.
    * onState(state, note): 'starting' | 'ok' | 'error' | 'off'.
    */
-  constructor({ keys, onItems, onState = () => {}, WebSocket = globalThis.WebSocket, fetch = (...a) => globalThis.fetch(...a), now = () => Date.now(), log = text => console.log(text), checkMs = 120e3, retryMs = 5000, setTimer = setTimeout, clearTimer = clearTimeout }) {
-    Object.assign(this, { keys, onItems, onState, WebSocket, fetch, now, log, checkMs, retryMs, setTimer, clearTimer });
-    this.ws = null; this.running = false; this.wait = retryMs; this.retry = null; this.check = null; this.signedIn = false; this.auth = null; this.replacedAt = 0; this.state = '';
+  constructor({ keys, onItems, onState = () => {}, WebSocket = globalThis.WebSocket, fetch = (...a) => globalThis.fetch(...a), now = () => Date.now(), log = text => console.log(text), checkMs = 120e3, retryMs = 5000, reportMs = 1800e3, setTimer = setTimeout, clearTimer = clearTimeout }) {
+    Object.assign(this, { keys, onItems, onState, WebSocket, fetch, now, log, checkMs, retryMs, reportMs, setTimer, clearTimer });
+    this.ws = null; this.running = false; this.wait = retryMs; this.retry = null; this.check = null; this.report = null; this.signedIn = false; this.auth = null; this.replacedAt = 0; this.state = '';
+    // How headlines reached the desk since it started. live.n: every headline the connection sent; live.fresh: those the
+    // desk did not already have. fill / check: asked = times asked, fresh = headlines the desk first got that way.
+    // delays: the latest 5,000 live delays (for the median). frames: every live frame; notText and unread are among them.
+    this.arrivals = { since: 0, connects: 0, live: { n: 0, fresh: 0, last: 0 }, fill: { asked: 0, fresh: 0, last: 0 }, check: { asked: 0, fresh: 0, last: 0 }, delay: { n: 0, max: 0 }, delays: [], frames: 0, notText: 0, unread: 0, unreadLast: 0, unreadKind: '' };
   }
-  start() { if (this.running) return; this.running = true; void this.connect(); }
-  stop() { this.running = false; this.clearTimer(this.retry); this.clearTimer(this.check); this.retry = this.check = null; this.drop(); }
+  start() { if (this.running) return; this.running = true; if (!this.arrivals.since) this.arrivals.since = this.now(); this.reportLater(); void this.connect(); }
+  stop() { if (this.running) this.log(this.arrivalsLine()); this.running = false; this.clearTimer(this.retry); this.clearTimer(this.check); this.clearTimer(this.report); this.retry = this.check = this.report = null; this.drop(); }
+  reportLater() { this.clearTimer(this.report); this.report = this.setTimer(() => { this.report = null; if (!this.running) return; this.log(this.arrivalsLine()); this.reportLater(); }, this.reportMs); }
+
+  /** The evidence line for the desk log: counts and times only, never a key or a headline. */
+  arrivalsLine() {
+    const a = this.arrivals, mins = Math.max(0, Math.round((this.now() - (a.since || this.now())) / 60e3)), sorted = [...a.delays].sort((x, y) => x - y);
+    const delay = a.delay.n ? a.delay.n + ' timed, median ' + seconds(sorted[Math.floor((sorted.length - 1) / 2)]) + ', largest ' + seconds(a.delay.max) : 'none timed';
+    return '[news] Alpaca arrivals: in ' + Math.floor(mins / 60) + ' h ' + mins % 60 + ' min, connected ' + a.connects + ' time(s)'
+      + '; live connection ' + a.live.n + ' headline(s), ' + a.live.fresh + ' new to the desk, last ' + clockCT(a.live.last)
+      + '; fill after connecting first brought ' + a.fill.fresh + ' (asked ' + a.fill.asked + ' time(s)), last ' + clockCT(a.fill.last)
+      + '; two-minute check first brought ' + a.check.fresh + ' (asked ' + a.check.asked + ' time(s)), last ' + clockCT(a.check.last)
+      + '; live delay ' + delay
+      + '; live frames ' + a.frames + ', not understood ' + a.unread + (a.unread ? ' (last ' + clockCT(a.unreadLast) + ', ' + a.unreadKind + ')' : '') + ', not text ' + a.notText;
+  }
   drop() { const ws = this.ws; this.ws = null; this.signedIn = false; if (ws) { ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null; try { ws.close(); } catch { /* already closed */ } } }
   say(state, note = '') { const text = state + '|' + note; if (text !== this.state && state !== 'ok') this.log('[news] Alpaca live headlines: ' + (note || state)); this.state = text; this.onState(state, note); }
 
@@ -53,16 +80,22 @@ export class AlpacaNews {
   send(o) { try { this.ws?.send(JSON.stringify(o)); } catch { /* closing: the close handler connects again */ } }
 
   message(data) {
-    let list; try { list = JSON.parse(typeof data === 'string' ? data : Buffer.from(data).toString('utf8')); } catch { return; }
+    const a = this.arrivals, at = this.now(), text = typeof data === 'string'; a.frames++; if (!text) a.notText++;
+    let list; try { list = JSON.parse(text ? data : Buffer.from(data).toString('utf8')); } catch { a.unread++; a.unreadLast = at; a.unreadKind = text ? 'text that is not JSON' : 'not text: ' + String(data?.constructor?.name || typeof data).slice(0, 20); return; }
     const news = [];
     for (const m of [].concat(list)) {
       if (m?.T === 'n') news.push(m);
       else if (m?.T === 'success' && m.msg === 'connected') this.send({ action: 'auth', key: this.auth.key, secret: this.auth.secret });
       else if (m?.T === 'success' && m.msg === 'authenticated') this.send({ action: 'subscribe', news: ['*'] });
-      else if (m?.T === 'subscription') { this.signedIn = true; this.wait = this.retryMs; this.log('[news] Alpaca live headlines connected'); this.say('ok'); void this.latest(false); this.schedule(); }
+      else if (m?.T === 'subscription') { a.connects++; this.signedIn = true; this.wait = this.retryMs; this.log('[news] Alpaca live headlines connected'); this.say('ok'); void this.latest(false); this.schedule(); }
       else if (m?.T === 'error') { const why = REFUSED[m.code] || 'Alpaca answered: ' + String(m.msg || m.code).slice(0, 80); this.drop(); this.say('error', why + '; trying again in ' + (m.code === 402 || m.code === 409 ? '10 minutes' : 'a minute')); this.again(m.code === 402 || m.code === 409 ? 600e3 : 60e3); }
     }
-    if (news.length) { this.onItems(news, true); if (this.signedIn) this.say('ok'); }
+    if (news.length) {
+      a.live.n += news.length; a.live.last = at;
+      for (const m of news) { const t = headlineTime(m); if (!Number.isFinite(t)) continue; const d = Math.max(0, at - t); a.delay.n++; if (d > a.delay.max) a.delay.max = d; a.delays.push(d); }
+      if (a.delays.length > 5000) a.delays.splice(0, a.delays.length - 5000);
+      a.live.fresh += this.onItems(news, true) || 0; if (this.signedIn) this.say('ok');
+    }
   }
   schedule() { this.clearTimer(this.check); this.check = this.setTimer(() => { this.check = null; if (this.running && this.signedIn) void this.latest(true).then(() => { if (this.running && this.signedIn) this.schedule(); }); }, this.checkMs); }
 
@@ -74,6 +107,7 @@ export class AlpacaNews {
       const list = (await r.json())?.news; if (!Array.isArray(list)) throw new Error('the reply was not the headline list');
       // A headline published in the last 30 s may simply not have come down the connection yet.
       const fresh = this.onItems(checking ? list.filter(x => this.now() - Date.parse(x.created_at) > 30e3) : list, false) || 0;
+      const how = checking ? this.arrivals.check : this.arrivals.fill; how.asked++; if (fresh) { how.fresh += fresh; how.last = this.now(); }
       if (this.signedIn) this.say('ok');
       if (checking && fresh && this.signedIn) {
         this.log('[news] Alpaca\'s live connection missed ' + fresh + ' headline(s); the two-minute check brought them');
