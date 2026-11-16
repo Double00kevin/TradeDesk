@@ -24,7 +24,7 @@ Rewrite this page in place. Keep it under 700 words. Claude trims it at the end 
 - Scanner parked (2026-11-13): thinkorswim's stays. Schwab has only top-10 lists ([findings](docs/SCHWAB_TRADER_API_REFERENCE.md#live-test-findings)).
 - Stock card (2026-11-14): no short interest (Schwab sends 0); futures show "stocks only".
 - Stock charts (2026-11-16): volume from Schwab minute bars; snapshot books not stale; regime unproven. Restarts empty the heatmap. Moomoo: parked (Kevin).
-- Working habits: one build per conversation; Claude leads, helpers do bounded pieces; every change reported with what was checked and not. Claude acts only when Kevin messages it. Scheduled (2026-11-16): read-only desk check, weekdays 5:45 AM CT, if the Claude app is open.
+- Working habits: one build per conversation; Claude leads, helpers do bounded pieces; every change reported with what was checked and not. Claude acts only when Kevin messages it. **Project paused (Kevin, 2026-11-16):** desk stopped; the 5:45 AM check (`tradedesk-morning-check`) is switched off.
 - Chart gamma levels (2026-11-11): NQ from QQQ, ES from SPY, always; NDX/SPX route off.
 - Themes (2026-11-12): one fund per theme; Kevin’s own stock baskets later, quantum first.
 - Alpaca live headlines (2026-11-15): seventh News source, free, always connected, silent; keys in `.env.alpaca`. A one-minute check brings the third that never come live (2026-11-16).
