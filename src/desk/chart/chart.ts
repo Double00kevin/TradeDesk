@@ -43,7 +43,7 @@ import { adjustHistoryRows, exactOhlc, symbolJoins, joinSymbolRows, type Corpora
 import { sessionImbalanceEdge } from './edge-marks';
 import { LabelSpace, markGlyph, markPaths, markShape, fitLabelX, glyphBox, GLYPH_STACK, GLYPH_HALO_ALPHA, GLYPH_PLATE_ALPHA, MIN_BAND_W, MIN_BAND_H, LABEL_PRIO, LABEL_PAD, LABEL_CHIP_ALPHA, COMPACT_SPAN, compactLabel, type Box, type LabelSpot } from './mark-labels';
 import { legLabel } from '../../core/ownstudies.mjs';
-import { volumeSeries } from '../../core/volumestudy.mjs';
+import { volumeSeries, minuteVolumeBars } from '../../core/volumestudy.mjs';
 import { onBandGrid } from '../../core/reference.mjs';
 import { featureState, gammaFeatureState, regimeUnavailableText, REGIME_SCHWAB_BOOKS_TEXT } from '../../core/capabilities.mjs';
 import { mboSeries, mboNeedsBook, MBO_REASON } from '../../core/rule-inputs.mjs';
@@ -1107,8 +1107,8 @@ export class Chart {
     if (c.style === 'footprint') out.push('footprint');
     if (c.heatmap.enabled || c.style === 'heatmap') out.push('heatmap');
     if (c.panes.some(p => ['delta', 'cvd', 'cvdh', 'deltaPct'].includes(p.study)) || c.profiles.some(p => p.column === 'delta')) out.push('delta');
-    // The volume pane and the session / visible profile columns need individual trades too (Monday Nov 2 item 10: a Schwab
-    // chart showed an empty volume pane and session profile with no word why; the DOM already said it).
+    // The session / visible profile columns need individual trades (Monday Nov 2 item 10: a Schwab chart showed an empty
+    // session profile with no word why). The volume pane needs trades or the source's own bars (2026-11-16: drawVolumePane).
     if (c.panes.some(p => p.study === 'volume')) out.push('volume');
     if (c.profiles.some(p => p.column === 'session' || p.column === 'visible')) out.push('profile');
     if (c.profiles.some(p => p.column === 'book')) out.push('dom');
@@ -2798,8 +2798,22 @@ export class Chart {
    * out when the chart excludes them: the footprint bars), coloured by delta (default), stacked buy / sell / no side, by bar
    * direction or plain; no-side volume included or not; an optional simple average. Unknown values are not drawn.
    */
+  /**
+   * The Volume pane's source of bar totals on a market whose prints carry no size (the tape has prints and its total size is
+   * 0: Schwab's last-price prints): the source's one-minute bar volumes (none yet: an empty map), the bar size in seconds
+   * when whole minutes below a day can build it (else null: tick precision, seconds, tick / range / Renko bars, day / week /
+   * month), and the first loaded print. null on every market with trade sizes.
+   */
+  private minuteVolumeMode(): { minutes: Map<number, number>; seconds: number | null; cutUs: number } | null {
+    const s = this.store; if (!s || !s.tape.length || s.tape.volume !== 0) return null;
+    const sp = this.config.spec, ok = sp.kind === 'time' && sp.seconds >= 60 && sp.seconds % 60 === 0 && sp.seconds < 86400 && this.config.historyPrecision !== 'tick';
+    return { minutes: s.minuteVolume, seconds: ok ? (sp as { seconds: number }).seconds : null, cutUs: this.tapeStartUs() };
+  }
   private drawVolumePane(r: Rect, a: number, b: number, settings?: Record<string, any>) {
-    const ctx = this.ctx, t = theme(), bars = this.fpBars(), v = volumeSeries(bars, settings), set = v.settings;
+    // A source without individual trades (Schwab): the tape's prints have no size, so the bars' totals come from the source's
+    // one-minute bar volumes where the bar size is whole minutes; otherwise the tape bars' volume is unknown (not drawn as 0).
+    const mv = this.minuteVolumeMode(), bars = mv ? minuteVolumeBars(this.fpBars(), mv.minutes, mv) : this.fpBars();
+    const ctx = this.ctx, t = theme(), v = volumeSeries(bars, settings), set = v.settings;
     let top = 1; for (let i = a; i <= b; i++) { const x = v.value[i]; if (x != null && x > top) top = x; const m = v.avg[i]; if (m != null && m > top) top = m; }
     const yOf = (x: number) => r.y + 4 + (top - x) / top * (r.h - 8), zero = yOf(0), bw = Math.max(1, this.view.spacing * 0.72);
     for (let i = a; i <= b; i++) {
@@ -2817,9 +2831,12 @@ export class Chart {
       for (let i = a; i <= b; i++) { const m = v.avg[i]; if (m == null) { on = false; continue; } const X = this.x(i), Y = yOf(m); if (on) ctx.lineTo(X, Y); else ctx.moveTo(X, Y); on = true; }
       ctx.stroke(); }
     const unit = String((this.store?.inst as any)?.type || '').toLowerCase().includes('stock') || (this.store?.inst as any)?.exchange === 'US' ? 'shares' : 'contracts';
-    const label = 'Volume (' + unit + ')' + (set.noSide === 'exclude' ? ' · no-side left out' : '') + (set.average > 0 ? ' · avg ' + set.average : '') + (this.auctionsOut() ? ' · auction prints out' : '');
+    const mvNote = !mv ? '' : !mv.minutes.size ? ' · this source sends no trade sizes and has sent no minute-bar volume: nothing to draw for the bars built from its prices'
+      : mv.seconds == null ? ' · this source sends volume per whole minute only: no volume for the bars it has not sent as history at this bar size'
+      : set.noSide === 'exclude' ? ' · this source sends bar totals only (buy / sell unknown): turn "no-side left out" off to see them' : ' · bar totals from the source\'s minute bars (buy / sell unknown)';
+    const label = 'Volume (' + unit + ')' + (set.noSide === 'exclude' ? ' · no-side left out' : '') + (set.average > 0 ? ' · avg ' + set.average : '') + (this.auctionsOut() ? ' · auction prints out' : '') + mvNote;
     ctx.font = FONT_SMALL; ctx.fillStyle = t.textDim; ctx.textBaseline = 'top'; ctx.fillText(label, 4, r.y + 3);
-    this.canvas.dataset.volumePane = JSON.stringify({ settings: set, unit, values: v.value.slice(a, b + 1), avg: v.avg.slice(a, b + 1) }); // inspection hook
+    this.canvas.dataset.volumePane = JSON.stringify({ settings: set, unit, values: v.value.slice(a, b + 1), avg: v.avg.slice(a, b + 1), ...(mv ? { minuteBars: mv.seconds != null, label } : {}) }); // inspection hook
     this.clearPaneAxis(r); ctx.textBaseline = 'middle'; ctx.fillStyle = t.axisText; ctx.fillText(formatVolume(Math.round(top)), r.w + 6, r.y + 8);
   }
   /**

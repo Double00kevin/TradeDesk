@@ -193,7 +193,9 @@ export const FEATURES = {
   footprint: { label: 'Footprint', need: ['trades', 'side'] },
   delta: { label: 'Delta / cumulative delta', need: ['trades', 'side'] },
   profile: { label: 'Volume profile', need: ['trades'] },
-  volume: { label: 'Volume', need: ['trades'] }, // the chart's volume pane and bar volume (Monday Nov 2 item 10)
+  // The chart's volume pane: bar totals from trades, or from the source's own bars where it sends no trades (Schwab's
+  // history and one-minute bars carry volume; buy / sell stay unknown there — volumestudy.mjs minuteVolumeBars; 2026-11-16).
+  volume: { label: 'Volume', any: ['trades', 'barHistory'] },
   vwap: { label: 'VWAP', any: ['trades', 'barHistory'] },
   dom: { label: 'DOM', need: ['depth'] },
   heatmap: { label: 'Heatmap', need: ['depth'] },

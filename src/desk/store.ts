@@ -75,6 +75,11 @@ export class MarketStore {
   /** Current-session totals and the tape index where the session starts. */
   session = { index: 0, volume: 0, buy: 0, sell: 0, unknown: 0, trades: 0, largest: 0, pv: 0, high: null as number | null, low: null as number | null, open: null as number | null };
   profileVersion = 0;
+  /**
+   * One-minute bar volumes from a source that sends no individual trades (Schwab: minute start µs → volume; hub Market
+   * `minuteVolume`). Empty on sources that send trades. The chart's Volume pane draws bar totals from them (volumestudy.mjs).
+   */
+  minuteVolume = new Map<number, number>();
   private tracker: SessionTracker | null = null;
   signals = new Map<string, Signal>();
   /** Trade-correction counts, recent log and what the source is known to send (server Market.correctionSummary). */
@@ -143,6 +148,7 @@ export class MarketStore {
     this.tape.originals = new Map(m.tapeNotes?.originals || []); this.tape.lateSource = new Map(m.tapeNotes?.lateSource || []);
     this.tape.meta = new Map(m.tapeNotes?.meta || []); // each print's aggressor/passive order ids, receive time and condition text, where the feed supplies them
     if (m.corrections) this.corrections = m.corrections;
+    this.minuteVolume = new Map(m.minuteVolume || []);
     this.profile.clear(); this.addProfile(0);
     this.bids = new Map(m.book.bids.map((r: number[]) => [r[0], r[1]])); this.asks = new Map(m.book.asks.map((r: number[]) => [r[0], r[1]]));
     this.bidsN = new Map(m.book.bids.filter((r: number[]) => r[2] > 0).map((r: number[]) => [r[0], r[2]])); this.asksN = new Map(m.book.asks.filter((r: number[]) => r[2] > 0).map((r: number[]) => [r[0], r[2]]));
@@ -176,6 +182,7 @@ export class MarketStore {
       this.tradesVersion++;
     }
     if (m.late?.length) for (const [i, t] of m.late) this.tape.lateSource.set(i, t);
+    if (m.minutes?.length) for (const [us, v] of m.minutes) this.minuteVolume.set(us, v);
     if (m.meta?.length) {
       const meta = this.tape.meta;
       for (const [i, agg, pass, recv, cond] of m.meta) meta.set(i, [agg, pass, recv, cond]);

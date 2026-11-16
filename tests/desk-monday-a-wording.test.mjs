@@ -184,22 +184,22 @@ test('item 5: the levels table header reads "From live print" and its hover says
 
 // ---- Item 10: a price-only source (Schwab level 1) says why the volume pane and the session profile are empty -------------
 
-test('item 10: on a Schwab chart the volume pane and session profile are disabled with the DOM\'s sentence', async () => {
-  assert.deepEqual(FEATURES.volume, { label: 'Volume', need: ['trades'] });
+test('item 10: on a Schwab chart the session profile is disabled with the DOM\'s sentence; the volume pane is not (2026-11-16: it draws Schwab\'s bar volume)', async () => {
+  assert.deepEqual(FEATURES.volume, { label: 'Volume', any: ['trades', 'barHistory'] });
   const m = capabilityMatrix('schwab', SPY, {});
   const why = 'Schwab level 1 carries no individual trades: volume is the cumulative total.';
   assert.equal(m.get('trades').reason, why);
   const { c } = await chartWith({ inst: SPY, id: 'schwab|US:SPY', trades: [[1, 76265, 0, 0]], config: { panes: [{ study: 'volume', height: 0.16 }], profiles: [{ column: 'session', width: 90 }] }, host: { capabilities: () => m } });
   redraw(c);
   const f = features(c);
-  assert.deepEqual(f.map(x => [x.feature, x.state, x.reason]).sort(), [['profile', 'disabled', 'Volume profile needs individual trades. Individual trades: ' + why], ['volume', 'disabled', 'Volume needs individual trades. Individual trades: ' + why]]);
-  // On the plot each sentence may take two lines (this fixture's plot — 900 px less the axis and the 90 px profile column — holds about 120 characters a line); nothing is cut.
+  assert.deepEqual(f.map(x => [x.feature, x.state, x.reason]).sort(), [['profile', 'disabled', 'Volume profile needs individual trades. Individual trades: ' + why]]);
+  // On the plot the sentence may take two lines (this fixture's plot — 900 px less the axis and the 90 px profile column — holds about 120 characters a line); nothing is cut.
   const texts = c.calls.filter(x => x[0] === 'text' && (x[1].startsWith('Disabled — ') || /^[a-z(]/.test(x[1]))).map(x => [x[1], x[3]]);
   const lines = texts.map(x => x[0]);
-  assert.equal(lines.filter(t => t.startsWith('Disabled — ')).length, 2);
-  assert.equal(lines[0], 'Disabled — Volume needs individual trades. Individual trades: Schwab level 1 carries no individual trades: volume is the'); // the first line ends at the last whole word that fits
+  assert.equal(lines.filter(t => t.startsWith('Disabled — ')).length, 1);
+  assert.equal(lines[0], 'Disabled — Volume profile needs individual trades. Individual trades: Schwab level 1 carries no individual trades: volume is the'); // the first line ends at the last whole word that fits
   assert.equal(lines[1], 'cumulative total.'); // the rest, whole, on line 2
-  assert.ok(lines.some(t => t.startsWith('Disabled — Volume profile needs individual trades. Individual trades: Schwab level 1 carries no individual trades')), lines.join('\n'));
+  assert.ok(!drawn(c).some(t => t.startsWith('Disabled — Volume needs')));
   assert.deepEqual(texts.map(x => x[1]), texts.map((_, i) => 58 + 14 * i), 'one line under the other, 14 px apart');
   // A Schwab index has no prints anywhere: its row says so.
   assert.equal(capabilityMatrix('schwab', { key: 'US:$SPX', exchange: 'US', symbol: '$SPX', tickSize: 0.01, priceDecimals: 2, type: 'Index' }, {}).get('trades').reason, 'An index has no trades: Schwab sends its value (level 1) only.');

@@ -207,7 +207,11 @@ export class Market {
         return true;
       }
       case 'MB': { // one-minute bar from a level-1 source: volume only (prices come from LP / quotes)
-        this.minuteVolume.set(m[2], m[7] || 0);
+        const volume = m[7] || 0;
+        // Sent to the browser too (flush `minutes`, snapshot `minuteVolume`): the chart's Volume pane draws bar totals from them
+        // where the tape has no trade sizes (2026-11-16). A repeat of a value already held is not sent again.
+        if (this.minuteVolume.get(m[2]) !== volume) (this.newMinutes ||= []).push([m[2], volume]);
+        this.minuteVolume.set(m[2], volume);
         this.publishStats(); return true;
       }
       case 'GAP': { // the source shed lines: both books are wrong until their new images (the desk asks for them: DeskService.recover)
@@ -944,6 +948,8 @@ export class Market {
       history: this.historyState, historyAmbiguous: this.historyAmbiguous || 0, historySideConflicts: this.historySideConflicts || 0, subscription: this.subscription, depth: this.depth, sessionStart: this.sessionStart,
       signals: this.signals.snapshot(), tapeNotes: this.tape.notes(), corrections: this.correctionSummary(),
       ...(this.bookWait ? { bookWait: this.bookWait } : {}), ...(this.bookRebuilt ? { bookRebuilt: this.bookRebuilt } : {}),
+      // A level-1 source's one-minute bar volumes ([minute start µs, volume], in time order); absent on sources that send trades.
+      ...(this.minuteVolume.size ? { minuteVolume: [...this.minuteVolume].sort((a, b) => a[0] - b[0]) } : {}),
     };
   }
   /**
@@ -999,10 +1005,11 @@ export class Market {
     const signals = this.signals.drain();
     // A book state change alone (rebuilding after a gap, ready at the image) is sent too: the DOM's rebuild ends exactly there.
     const states = this.book.state !== this.flushedBookState || this.mbo.state !== this.flushedMboState;
-    if (from === to && !book.length && !mbo.length && !heat.length && !signals.length && !this.statsDirty && !this.bboDirty && !this.newLate.length && !this.newMeta.length && !states) return null;
+    if (from === to && !book.length && !mbo.length && !heat.length && !signals.length && !this.statsDirty && !this.bboDirty && !this.newLate.length && !this.newMeta.length && !this.newMinutes?.length && !states) return null;
     const out = { key: this.key, from, trades: from < to ? this.tape.encode(from, to) : null, book, mbo, heat, heatFrom };
     if (signals.length) out.signals = signals;
     if (this.newLate.length) { out.late = this.newLate; this.newLate = []; }
+    if (this.newMinutes?.length) { out.minutes = this.newMinutes; this.newMinutes = []; } // one-minute bar volumes new or changed since the last flush (absolute values)
     if (this.newMeta.length) { const meta = this.tape.meta, rows = []; for (const i of this.newMeta) { const v = meta.get(i); if (v) rows.push([i, ...v]); } if (rows.length) out.meta = rows; this.newMeta = []; } // [index, aggressorId, passiveId, receiveUs, condition]
     if (from > 0 && from < to) { out.prevTime = this.tape.time[from - 1]; out.prevTick = this.tape.tick[from - 1]; } // decode base
     if (this.bboDirty) { out.bbo = this.bbo; this.bboDirty = false; }
