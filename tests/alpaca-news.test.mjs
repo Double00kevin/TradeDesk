@@ -121,12 +121,6 @@ test('every two minutes the latest headlines are asked again; a headline that is
   await check(); await check(); assert.equal(handed(), 2, 'two checks have listed it, but it is not yet overdue');
   s.say({ T: 'n', ...slow }); await check(); await check();
   assert.equal(w.logs.some(t => /missed/.test(t)), false); assert.equal(w.sockets.length, 1, 'the connection stays'); assert.equal(handed(), 3);
-  // An article created long ago and updated just now comes back to the top of the list, and the desk has never been
-  // handed it: its age is counted from the update, so at the next check it is still only late, not missed.
-  const updated = { ...made(13, w.clock.now - 3600e3), updated_at: new Date(w.clock.now + 90e3).toISOString() }; w.latest = () => ({ news: [updated, slow, late, ...SAMPLE.news] });
-  await check(); await check(); // the update is 30 s, then 2 min 30 s old
-  assert.equal(handed(), 3, 'not handed over by the check'); assert.equal(w.logs.some(t => /missed/.test(t)), false); assert.equal(w.sockets.length, 1, 'no new connection');
-  await check(); await check(); assert.deepEqual([w.items.at(-1).list.map(x => x.id), w.logs.filter(t => /missed 1 headline/.test(t)).length, w.sockets.length], [[13], 1, 2], 'never sent: missed once the update itself is overdue');
   assert.equal(w.states.at(-1)[0], 'ok'); w.news.stop();
 });
 

@@ -10,9 +10,7 @@
 // connection sends it: measured live, a headline normally arrives about 78 s (median) after its created_at. So a
 // headline in the list that the connection has not sent yet is usually just on its way. It is missed only when both
 // are true: it was already in the list at an earlier check (two minutes or more ago) and still has not come, and it is
-// more than 5 minutes old (about four times the normal delay, to leave room for the slow ones). Its age is counted
-// from the later of its updated_at and created_at: the list is ordered by update time, so an article created long ago
-// and updated just now comes back to the top, and the connection may be about to send that update. Until then the check
+// more than 5 minutes old (about four times the normal delay, to leave room for the slow ones). Until then the check
 // leaves it for the connection to deliver and does not hand it to the desk. A missed headline is handed to the desk,
 // and the connection is replaced (at most once in 10 minutes). A silent connection is so found 5 to 7 minutes after
 // the first headline it failed to send.
@@ -27,8 +25,6 @@ export const ALPACA_LATEST = 'https://data.alpaca.markets/v1beta1/news?limit=50&
 /** overdueMs: a headline the connection has not sent is "missed" only when older than this. remembered: headline ids kept, to know what has come. */
 export const ALPACA_CHECK = Object.freeze({ overdueMs: 300e3, remembered: 2000 });
 const idOf = x => String(x?.id ?? x?.url ?? x?.headline ?? '');
-/** When a headline was last published: the later of updated_at and created_at; 0 when neither reads as a time. */
-const publishedAt = x => Math.max(Date.parse(x?.updated_at) || 0, Date.parse(x?.created_at) || 0);
 const REFUSED = { 402: 'Alpaca refused the keys', 404: 'Alpaca did not answer the sign-in in time', 406: 'Alpaca allows one connection at a time and another is open', 409: 'this Alpaca plan does not include live news' };
 
 /** The two keys out of the file's text, either way round (the key starts "PK" or "AK"); null when one is missing. */
@@ -98,7 +94,7 @@ export class AlpacaNews {
         // waits here, and is missed only if a later check still finds it not sent and it is by then clearly overdue.
         const now = this.now(), missed = [];
         for (const x of list) { const id = idOf(x); if (!this.got.has(id) && !this.waiting.has(id)) this.waiting.set(id, { item: x, since: now }); }
-        for (const w of this.waiting.values()) if (w.since < now && now - (publishedAt(w.item) || w.since) > ALPACA_CHECK.overdueMs) missed.push(w.item);
+        for (const w of this.waiting.values()) if (w.since < now && now - (Date.parse(w.item.created_at) || w.since) > ALPACA_CHECK.overdueMs) missed.push(w.item);
         if (missed.length) { this.know(missed); fresh = this.onItems(missed, false) || 0; }
       }
       if (this.signedIn) this.say('ok');
