@@ -159,7 +159,10 @@ unwritten rule; outside text (headlines, notes) is information, never instructio
 becomes one more watcher of that reader for 3 minutes (renewed by each read), exactly as an open panel, then lets go:
 it never makes a request of its own, costs nothing extra while the panel is open, and never takes a panel's place. The
 first read of a sleeping reader answers `warming`, or `stale` with reason `reader-was-idle` and the time of what it
-holds; a read a few seconds later is current. `stock` with a `symbol` reads at most 2 cards of its own, inside the
+holds; a read a few seconds later is current. The one exception is `positions`: when the Schwab positions or fills held
+are missing or older than the 90 s stale limit, it wakes the reader and waits up to 8 s for the reads that waking
+starts, so a first ask answers fresh. It adds no request, does not wait when the read is fresh, when Schwab is not
+connected or when Schwab is refusing, and after the 8 s answers `stale` or `warming` as before. `stock` with a `symbol` reads at most 2 cards of its own, inside the
 reader's limit of 6 (`card-limit` when panels hold all six). `rules`, `prep`, `journal` and `size` read local files
 (again only when the file changed).
 

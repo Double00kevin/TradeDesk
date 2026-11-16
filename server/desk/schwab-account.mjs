@@ -5,7 +5,8 @@
 //   positions (every linked account)   every 15 s      1 request
 //   executed trades, per account       every 30 s      1 request each (the last 10 days, so a position opened earlier in
 //                                                      the week still pairs with the fill that closes it)
-// so about 10 a minute for three accounts. Nothing is recorded and nothing is written to disk.
+// so about 10 a minute for three accounts. Nothing is recorded and nothing is written to disk. When it is woken after a
+// quiet spell, everything due is asked at once in one round; settled() lets the positions view wait for that round.
 //
 // What it keeps: positions (symbol, kind, quantity, average price), fills, and the closed trades worked from them. What it
 // never keeps: balances, account numbers (Schwab's reply is reduced as it arrives), order ids. The accounts' path ids
@@ -30,7 +31,7 @@ export class SchwabAccountReader {
    */
   constructor({ api, connected, only = () => null, now = () => Date.now(), log = text => console.log(text), tickMs = 1000 }) {
     Object.assign(this, { api, connected, only, now, log, tickMs }); this.scope = null;
-    this.watchers = new Set(); this.timer = null; this.busy = false;
+    this.watchers = new Set(); this.timer = null; this.busy = false; this.waiters = new Set();
     this.ids = null; this.idsDay = ''; // the accounts' path ids, in memory only
     this.positions = null; this.positionsAt = 0; this.positionsTry = 0; this.positionsNote = '';
     this.fills = null; this.tradesAt = 0; this.tradesTry = 0; this.tradesNote = ''; this.accounts = 0;
@@ -68,7 +69,19 @@ export class SchwabAccountReader {
           this.fills = fills.sort((a, b) => a.time - b.time || a.id.localeCompare(b.id)); this.tradesAt = this.now(); this.tradesNote = '';
         } catch (e) { fail('trades', e); }
       }
-    } finally { this.busy = false; }
+    } finally { this.busy = false; for (const done of [...this.waiters]) done(true); }
+  }
+  /**
+   * For a caller that would rather wait a moment than answer with an old read (the positions view's first ask after a
+   * quiet spell): resolves true when the round of reads now under way ends, or false after capMs. It asks Schwab
+   * nothing itself, and resolves at once when no read is under way.
+   */
+  settled(capMs) {
+    if (!this.busy) return Promise.resolve(true);
+    return new Promise(resolve => {
+      const done = ok => { clearTimeout(timer); this.waiters.delete(done); resolve(ok); }, timer = setTimeout(() => done(false), capMs);
+      this.waiters.add(done);
+    });
   }
 
   /**

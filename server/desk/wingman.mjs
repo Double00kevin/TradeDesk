@@ -12,6 +12,13 @@
 // costs nothing when the panel is already open, and the first read of a sleeping reader answers `warming` or `stale` with
 // the time of what it holds; the next read, seconds later, has fresh numbers.
 //
+// The positions view is the one exception to "answers at once" (Kevin, 2026-11-16: its first ask after a quiet spell
+// returned positions minutes old). When what the Schwab account reader holds is missing or older than its stale limit,
+// the view wakes the reader as before and then waits for the round of reads that waking starts (positions and fills),
+// for at most VIEW_LIMITS.positionsWaitMs (8 s), before answering. It still makes no request of its own: the reader
+// asks exactly what it would have asked anyway. It does not wait when the read is already fresh, when Schwab is not
+// connected, or when Schwab is refusing. If the 8 s pass first, it answers as before (`stale` or `warming`).
+//
 // Never in a reply: balances, account numbers, file names of journal imports (a broker puts the account in the name),
 // the SEC contact address, keys or tokens, and any headline that is or came through an X post.
 
@@ -24,7 +31,7 @@ import { readJournal, journalPath } from './journal-store.mjs';
 import { ACCOUNT_LIMITS } from './schwab-account.mjs';
 
 export const VIEWS = Object.freeze(['rules', 'watch', 'stock', 'catalysts', 'news', 'calendar', 'prep', 'journal', 'positions', 'size']);
-export const VIEW_LIMITS = Object.freeze({ leaseMs: 180e3, sweepMs: 15e3, aiCards: 2, filings: 40, halts: 60, headlinesMine: 30, headlines: 40, headlinesMacro: 20, headlinesSymbol: 60, title: 240,
+export const VIEW_LIMITS = Object.freeze({ leaseMs: 180e3, sweepMs: 15e3, positionsWaitMs: 8000, aiCards: 2, filings: 40, halts: 60, headlinesMine: 30, headlines: 40, headlinesMacro: 20, headlinesSymbol: 60, title: 240,
   events: 80, eventDays: 8, earnings: 60, earningsDays: 3, preps: 12, prepNotes: 4000, trades: 40, fills: 60, days: 20, rulesText: 24000 });
 export const RULES_FILE = 'kevin-rules.md';
 const PRICE = /^\d{1,6}(\.\d{1,4})?$/, DAY = 86400e3;
@@ -60,8 +67,8 @@ function marks(value, path = '', out = { bad: [], stale: [] }, depth = 0) {
 }
 
 export class WingmanViews {
-  constructor({ desk, now = () => Date.now(), leaseMs = VIEW_LIMITS.leaseMs, runtime = desk.runtime } = {}) {
-    this.desk = desk; this.now = now; this.leaseMs = leaseMs; this.runtime = runtime;
+  constructor({ desk, now = () => Date.now(), leaseMs = VIEW_LIMITS.leaseMs, positionsWaitMs = VIEW_LIMITS.positionsWaitMs, runtime = desk.runtime } = {}) {
+    this.desk = desk; this.now = now; this.leaseMs = leaseMs; this.positionsWaitMs = positionsWaitMs; this.runtime = runtime;
     this.leases = new Map(); this.timer = null; this.files = new Map(); // key → { until, release }; path → { stamp, value }
   }
 
@@ -112,12 +119,12 @@ export class WingmanViews {
   /** One view's reply body (the route adds the snapshot envelope: schemaVersion, readOnly, the clocks). */
   async build(view, params = {}) {
     const now = this.now(); this.sweep();
-    const sections = await this[view + 'View'](now, params);
+    const sections = await this[view + 'View'](now, params), answered = this.now(); // the positions view may have waited for a read
     const by = { ok: [], partial: [], stale: [], warming: [], unavailable: [] };
     for (const [name, s] of Object.entries(sections)) (by[s.state] || by.unavailable).push(name);
     const n = Object.keys(sections).length;
     const status = by.unavailable.length === n ? 'unavailable' : by.stale.length ? 'stale' : by.ok.length === n ? 'ok' : 'partial';
-    return { mode: 'live', view, params: Object.fromEntries(Object.entries(params).filter(([, v]) => v != null)), nowCT: ctText(now),
+    return { mode: 'live', view, params: Object.fromEntries(Object.entries(params).filter(([, v]) => v != null)), nowCT: ctText(answered),
       freshness: { status, basis: 'each section is judged by its own reader\'s rule (a panel reader says when a number is old); read each section\'s state, dataTimeCT and warnings', ...by },
       sections, reading: READING_RULES,
       notes: ['read-only', 'times-are-given-in-central-time', 'no-balances-no-account-numbers', 'x-posts-never-included', 'a-view-watches-a-reader-for-' + Math.round(this.leaseMs / 1000) + 's-like-an-open-panel'] };
@@ -298,11 +305,17 @@ export class WingmanViews {
   /**
    * Schwab positions, today's fills and the day's closed result (schwab-account.mjs), read while a view watches. Only
    * symbol, kind, quantity, average price, fills and closed trades: no balance, no account number, no order id.
+   * A first ask after a quiet spell waits (at most positionsWaitMs) for the reads its own waking started, so it answers
+   * with a fresh read instead of the old one; see the top of this file.
    */
   async positionsView(now) {
     const r = this.desk.schwabAccount;
     if (!r) { const off = { warnings: ['This desk has no Schwab account reader.'] }; return { positions: section(now, 'unavailable', null, 'no-account-reader', off), fills: section(now, 'unavailable', null, 'no-account-reader', off) }; }
-    this.hold('schwab-account', c => r.add(c), c => r.remove(c));
+    const started = this.hold('schwab-account', c => r.add(c), c => r.remove(c));
+    // Missing or old, a round of reads under way, Schwab connected, and not refusing (a note left from before the reader
+    // slept does not count: the round just started is the fresh try). Then wait for that round; no request is added.
+    const aged = t => !t || now - t > ACCOUNT_LIMITS.staleMs, wanting = r.positions == null || r.fills == null || aged(r.positionsAt) || aged(r.tradesAt);
+    if (wanting && r.busy && r.connected() && (started || !(r.positionsNote || r.tradesNote))) { await r.settled(this.positionsWaitMs); now = this.now(); }
     const rules = (await this.rulesFile().catch(() => null))?.figures || null, s = r.snapshot(rules?.dailyStop ?? null), stale = t => now - t > ACCOUNT_LIMITS.staleMs;
     const judge = (at, note, has) => !has ? (note ? ['unavailable', 'schwab-not-answering'] : ['warming', 'reader-starting']) : note || stale(at) ? ['stale', note ? 'schwab-not-answering' : 'read-older-than-limit'] : ['ok', null];
     const p = s.positions, [pState, pReason] = judge(p.at, p.note, p.rows != null);

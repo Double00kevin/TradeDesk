@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { closedTrips, schwabFills, schwabPositions, schwabTime } from '../src/core/wingman.mjs';
 import { SchwabApi } from '../server/desk/schwab.mjs';
 import { ACCOUNT_LIMITS, SchwabAccountReader, accountEnding } from '../server/desk/schwab-account.mjs';
-import { WingmanViews } from '../server/desk/wingman.mjs';
+import { VIEW_LIMITS, WingmanViews } from '../server/desk/wingman.mjs';
 import { LIMITS } from '../server/desk/snapshot.mjs';
 
 const MIN = 60e3, OPEN = Date.UTC(2026, 10, 11, 14, 30), NOW = OPEN + 60 * MIN; // 9:30 AM Central, Wednesday November 11, 2026
@@ -87,14 +87,15 @@ test('the three Schwab addresses the desk may read: GET only, the path id in the
 });
 
 /** The real reader over a pretend Schwab, and the views over it. */
-async function world() {
+async function world({ waitMs = 40 } = {}) {
   const runtime = await mkdtemp(join(tmpdir(), 'td-wingman-schwab-')), clock = { now: NOW }, w = { clock, runtime, connected: true, calls: [], fail: null, logs: [], ...madeUp() };
   await mkdir(join(runtime, 'desk'), { recursive: true });
   await writeFile(join(runtime, 'desk', 'kevin-rules.md'), '## Stocks\n- Risk per trade: $250.\n- Position cap $25,000. Target 2:1.\n- Done for the day: -$500, counted on closed trades only.\n');
   const api = { accountNumbers: async () => { await w.gate; w.calls.push('ids'); if (w.fail) throw Error(w.fail); return w.numbers; }, accountsWithPositions: async () => { await w.gate; w.calls.push('positions'); if (w.fail) throw Error(w.fail); return w.accounts; },
     accountTrades: async (id, from, to) => { w.calls.push('trades ' + id.slice(0, 8) + ' ' + Math.round((to - from) / 86400e3) + 'd'); if (w.fail) throw Error(w.fail); return id.startsWith('HASHBBBB') ? w.trades : []; } };
   w.reader = new SchwabAccountReader({ api: () => api, connected: () => w.connected, only: () => w.only ?? null, now: () => clock.now, log: t => w.logs.push(t), tickMs: 3600e3 });
-  w.views = new WingmanViews({ desk: { runtime, schwabAccount: w.reader }, now: () => clock.now });
+  w.views = new WingmanViews({ desk: { runtime, schwabAccount: w.reader }, now: () => clock.now, positionsWaitMs: waitMs });
+  w.waits = 0; const settled = w.reader.settled.bind(w.reader); w.reader.settled = ms => { w.waits++; return settled(ms); }; // how often a view waited for a read
   w.settle = async () => { for (let i = 0; i < 10; i++) await new Promise(r => setImmediate(r)); };
   w.close = async () => { w.views.stop(); w.reader.stop(); await rm(runtime, { recursive: true, force: true }); };
   return w;
@@ -105,8 +106,8 @@ test('reader and view: positions, today\'s fills and the closed result against t
   try {
     const { views, reader, clock } = w;
     assert.deepEqual([reader.timer, w.calls], [null, []], 'nothing is asked until something watches');
-    let open; w.gate = new Promise(r => { open = r; }); // Schwab has not answered yet
-    const first = (await views.build('positions')).sections;
+    let open; w.gate = new Promise(r => { open = r; }); // Schwab has not answered yet, and does not inside the view's wait (40 ms here, 8 s on the desk)
+    const first = (await views.build('positions')).sections; assert.equal(w.waits, 1);
     assert.deepEqual([first.positions.state, first.positions.reason, first.positions.data, first.fills.state, first.fills.data], ['warming', 'reader-starting', null, 'warming', null]); assert.match(first.fills.warnings[0], /ask again in a few seconds/);
     open(); w.gate = null; await w.settle();
     assert.deepEqual(w.calls, ['positions', 'ids', 'trades HASHAAAA 10d', 'trades HASHBBBB 10d', 'trades HASHCCCC 10d']);
@@ -175,5 +176,48 @@ test('one account only (Kevin: "only the IRA account"): the others are never rea
     // No choice: every linked account, said so.
     w.only = null; s = await read(); assert.deepEqual([s.positions.data.accountsRead, s.positions.data.scope, s.positions.data.count], [3, 'every linked account', 2]);
     assert.equal(SECRETS.test(JSON.stringify(s)), false);
+  } finally { await w.close(); }
+});
+
+test('the first ask after a quiet spell waits for the reads it woke and answers fresh; it adds no request and does not wait when there is nothing to wait for', async () => {
+  const w = await world({ waitMs: 5000 });
+  try {
+    const { views, reader, clock } = w, round = ['positions', 'ids', 'trades HASHAAAA 10d', 'trades HASHBBBB 10d', 'trades HASHCCCC 10d'], again = round.filter(c => c !== 'ids');
+    const slowly = () => { w.gate = new Promise(r => setTimeout(r, 30)); }, ask = async () => (await views.build('positions')).sections;
+    assert.equal(VIEW_LIMITS.positionsWaitMs, 8000);
+    // The very first ask: nothing held. Schwab answers 30 ms later; the view waits for it instead of answering "warming".
+    slowly(); let s = await ask();
+    assert.deepEqual([s.positions.state, s.positions.dataTimeMs, s.positions.data.count, s.fills.state, s.fills.dataTimeMs, s.fills.data.fillsToday, w.waits], ['ok', NOW, 2, 'ok', NOW, 7, 1]);
+    assert.deepEqual(w.calls, round, 'only the reads the reader makes anyway when it is woken');
+    // Asked again while fresh: no wait, no request.
+    clock.now += 5000; s = await ask(); assert.deepEqual([s.positions.state, s.positions.ageMs, w.waits, w.calls.length], ['ok', 5000, 1, round.length]);
+    // The watch ends; four minutes pass with nothing asked. The next first ask is fresh, where it used to answer with the old read.
+    clock.now += 181e3; views.sweep(); assert.equal(reader.timer, null); clock.now += 60e3; const woke = clock.now;
+    slowly(); const body = await views.build('positions'); s = body.sections;
+    assert.deepEqual([s.positions.state, s.positions.reason, s.positions.dataTimeMs, s.positions.ageMs, s.fills.state, s.fills.dataTimeMs, w.waits], ['ok', null, woke, 0, 'ok', woke, 2]);
+    assert.deepEqual([s.positions.warnings, body.freshness.status], [[], 'ok']); assert.deepEqual(w.calls.slice(round.length), again, 'one round, as any waking makes');
+    assert.equal(SECRETS.test(JSON.stringify(body) + w.logs.join(' ')), false, 'still no account number, path id or balance in the reply or the log');
+    // Schwab starts refusing while the reader runs: the old read is marked stale with Schwab's words, at once.
+    w.gate = null; w.fail = 'http-403'; clock.now += 31e3; await reader.tick(); clock.now += ACCOUNT_LIMITS.staleMs; const n = w.calls.length;
+    s = await ask(); assert.deepEqual([s.positions.state, s.positions.reason, w.waits, w.calls.length], ['stale', 'schwab-not-answering', 2, n], 'refusing: no wait');
+    // The reader sleeps with that refusal noted. Schwab is answering again by the next first ask: it waits for the new try and is fresh.
+    clock.now += 181e3; views.sweep(); w.fail = null; slowly(); s = await ask();
+    assert.deepEqual([s.positions.state, s.positions.ageMs, s.fills.state, w.waits], ['ok', 0, 'ok', 3]);
+    // Not connected at a first ask: said at once, nothing asked, no wait.
+    clock.now += 181e3; views.sweep(); clock.now += 60e3; w.connected = false; const m = w.calls.length;
+    s = await ask(); assert.deepEqual([s.positions.state, s.positions.reason, w.waits, w.calls.length], ['stale', 'schwab-not-answering', 3, m]); assert.match(s.positions.warnings[0], /Schwab is not connected/);
+  } finally { await w.close(); }
+});
+
+test('a first ask that Schwab does not answer in time is answered as before, marked stale with the time of the old read', async () => {
+  const w = await world({ waitMs: 40 });
+  try {
+    const { views, reader, clock } = w;
+    await views.build('positions'); const read = clock.now; clock.now += 181e3; views.sweep(); clock.now += 60e3;
+    let open; w.gate = new Promise(r => { open = r; }); const t0 = performance.now(), s = (await views.build('positions')).sections, took = performance.now() - t0;
+    assert.deepEqual([s.positions.state, s.positions.reason, s.positions.dataTimeMs, s.fills.state, s.fills.reason, w.waits], ['stale', 'read-older-than-limit', read, 'stale', 'read-older-than-limit', 2]);
+    assert.match(s.positions.warnings[0], /^Positions were last read at /); assert.ok(took >= 30 && took < 2000, 'it waited its short limit, then answered');
+    assert.equal(reader.waiters.size, 0, 'nothing is left waiting'); open(); w.gate = null; await w.settle();
+    assert.equal((await views.build('positions')).sections.positions.state, 'ok', 'the read lands for the next ask');
   } finally { await w.close(); }
 });
