@@ -239,7 +239,7 @@ test('item 12: the depth row decides the sentence — Schwab snapshot books: the
   assert.equal(regimeUnavailableText(null), null);
 });
 
-test('item 12 on the heatmap chart: Schwab SPY with one image column a second reads the TD Regime sentence; the same columns without images form a regime label; the simulator keeps "Regime: …"', async () => {
+test('item 12 on the heatmap chart: Schwab SPY with one image column a second shows no regime text in the status line (the TD Regime sentence only in the strip hover); the same columns without images form a regime label; the simulator keeps "Regime: …"', async () => {
   const m = capabilityMatrix('schwab', SPY, { level2: true, book: 'ready' });
   const { readHeatSettings } = await import('../src/core/heat-view.mjs');
   const heat = { ...readHeatSettings({ enabled: true }).settings, enabled: true, regime: true };
@@ -251,11 +251,13 @@ test('item 12 on the heatmap chart: Schwab SPY with one image column a second re
   for (let i = 0; i < 4; i++) redraw(c); // a long column run is applied over several frames
   const want = 'TD Regime: not available on Schwab books — every one-second snapshot replaces the whole book, and the regime starts over at each replacement; the heatmap still draws the snapshots.';
   assert.equal(c.regimeNow().ds.state, 'NO DATA'); // the live condition: restarted by every image
-  assert.equal(c.regimeNow().label, want);
+  // Kevin, 2026-11-16: the sentence is no longer shown on the chart, and nothing is shown in its place — no regime text in the
+  // status line at all (not the sentence, not "Regime: no data"). Only the hover over the regime strip still gives the reason.
+  assert.equal(c.regimeNow().label, ''); assert.equal(c.regimeNow().hover, want);
   const spans = c.markerSpans(c.bars.length - 1);
-  assert.deepEqual(spans.filter(([k]) => k === 'dim chart-regime').map(([, t]) => t), [want]);
-  assert.ok(!spans.some(([, t]) => /^Regime: no data/.test(t)));
-  assert.equal(JSON.parse(c.canvas.dataset.regimeStrip).label, want);
+  assert.deepEqual(spans.filter(([k]) => k === 'dim chart-regime'), []);
+  assert.ok(!spans.some(([, t]) => /Schwab books|^Regime: no data/.test(String(t))));
+  assert.equal(JSON.parse(c.canvas.dataset.regimeStrip).label, '');
   // The same Schwab market with columns that carry no image: the regime tracker works, and its own label is shown.
   const { c: n } = await open(columns(false), m);
   for (let i = 0; i < 4; i++) redraw(n);
@@ -286,7 +288,7 @@ test('item 12 on the heatmap chart: Schwab SPY with one image column a second re
   const rm = capabilityMatrix('replay-1', SPY, {}, 'schwab');
   const { c: rp } = await chartWith({ inst: SPY, id: 'replay-1|US:SPY', trades: [[1, 76265, 0, 0]], config: { style: 'heatmap', spec: { kind: 'time', seconds: 15 }, heatmap: heat },
     store: { coarse: columns(true), coarseBase: 0, coarseRes: 2000 }, host: { capabilities: () => rm, dataClockUs: () => (t0 + 3 * 60000 - 2000 + 500) * 1000 } });
-  for (let i = 0; i < 4; i++) redraw(rp); assert.equal(rp.regimeNow().label, want);
+  for (let i = 0; i < 4; i++) redraw(rp); assert.equal(rp.regimeNow().label, ''); assert.equal(rp.regimeNow().hover, want); // not shown on the chart either; the hover keeps the reason
   const { c: r0 } = await chartWith({ inst: SPY, id: 'replay-1|US:SPY', trades: [[1, 76265, 0, 0]], config: { style: 'heatmap', spec: { kind: 'time', seconds: 15 }, heatmap: heat }, host: { capabilities: () => rm } });
   redraw(r0); assert.match(r0.regimeNow().label, /^Regime/);
 });

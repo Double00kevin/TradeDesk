@@ -45,7 +45,7 @@ import { LabelSpace, markGlyph, markPaths, markShape, fitLabelX, glyphBox, GLYPH
 import { legLabel } from '../../core/ownstudies.mjs';
 import { volumeSeries } from '../../core/volumestudy.mjs';
 import { onBandGrid } from '../../core/reference.mjs';
-import { featureState, gammaFeatureState, regimeUnavailableText } from '../../core/capabilities.mjs';
+import { featureState, gammaFeatureState, regimeUnavailableText, REGIME_SCHWAB_BOOKS_TEXT } from '../../core/capabilities.mjs';
 import { mboSeries, mboNeedsBook, MBO_REASON } from '../../core/rule-inputs.mjs';
 import { OWN_STUDIES } from '../../core/ownstudies.mjs';
 import { confirmedSnapshot, diffSnapshots, applyRevisions, type Snapshot, type Revisions } from './revisions';
@@ -1436,8 +1436,11 @@ export class Chart {
     // Only when the regime has no data for a feed reason: book mode (every Schwab snapshot restarts it) or no print at all; a
     // print-less minute on a trade-only feed keeps the regime's own "no data (gap) · range only" label.
     const feed = ds.state === REGIME_STATES.NO_DATA && (r.mode === 'book' || !s.tape.length) && !(noCols && replay) ? regimeUnavailableText(this.host.capabilities?.() ?? null) : null;
-    const label = feed ?? regimeDisplayText(ds, ms => this.timeLabel(ms * 1000, 60));
-    return { r, ds, label: label + (r.mode === 'range' && !feed ? ' · range only (no book)' : ''), digest: { state: ds.state, regime: r.regime, lastConfirmed: ds.lastConfirmed, lastConfirmedAt: ds.lastConfirmedAt, provisional: r.provisional, mode: r.mode, minutes: r.minutes.length, last: r.last ? { start: r.last.start, cls: r.last.cls, status: r.last.status } : null } };
+    // The Schwab-books sentence is not shown on the chart (Kevin, 2026-11-16): the status line then carries no regime text at
+    // all (label ''), nothing in its place. Only the hover over the regime strip still gives the reason (hover).
+    const quiet = feed === REGIME_SCHWAB_BOOKS_TEXT;
+    const label = quiet ? '' : (feed ?? regimeDisplayText(ds, ms => this.timeLabel(ms * 1000, 60))) + (r.mode === 'range' && !feed ? ' · range only (no book)' : '');
+    return { r, ds, label, hover: quiet ? feed! : label, digest: { state: ds.state, regime: r.regime, lastConfirmed: ds.lastConfirmed, lastConfirmedAt: ds.lastConfirmedAt, provisional: r.provisional, mode: r.mode, minutes: r.minutes.length, last: r.last ? { start: r.last.start, cls: r.last.cls, status: r.last.status } : null } };
   }
   /**
    * The TD Regime strip (E20 "Drawn"; docs/HEATMAP.md#regime): one cell per completed minute in its own band directly under
@@ -3802,7 +3805,7 @@ export class Chart {
       // The minute's regime is the one current at its end; none after a gap / session start until confirmed again (td-regime v2).
       // Round 7 wording: the cell shows the regime in force; the hover names the minute's own class beside it.
       const none = (q: any) => ' · regime in force: none (since ' + (q.restart === 'session' ? 'session start' : q.restart === 'gap' ? 'gap' : 'start') + (q.lastConfirmed ? '; last confirmed ' + q.lastConfirmed + ' ' + this.timeLabel(q.lastConfirmedAt * 1000, 60) : '') + ')';
-      this.tooltip.innerHTML = '<b>TD Regime</b> · ' + (x0?.label ?? '') + (m ? '<br>minute ' + this.timeLabel(m.start * 1000, 60) + ': ' + (m.status === 'no data' ? 'no data (gap)' : m.status === 'warming' ? 'warming up' : 'class ' + m.cls) + (m.regime ? ' · regime in force ' + m.regime : none(m)) : '<br>no completed minute here');
+      this.tooltip.innerHTML = '<b>TD Regime</b> · ' + (x0?.hover ?? '') + (m ? '<br>minute ' + this.timeLabel(m.start * 1000, 60) + ': ' + (m.status === 'no data' ? 'no data (gap)' : m.status === 'warming' ? 'warming up' : 'class ' + m.cls) + (m.regime ? ' · regime in force ' + m.regime : none(m)) : '<br>no completed minute here');
       this.tooltip.dataset.regime = m ? String(m.start) : ''; this.tooltip.style.display = 'block'; this.tooltip.style.left = Math.min(x + 14, L.width - 260) + 'px'; this.tooltip.style.top = Math.max(0, y - 60) + 'px'; return;
     }
     // Statistics grid cell: value, definition and data flags.
@@ -3880,7 +3883,7 @@ export class Chart {
     else { const mode = s.stats?.marketMode; if (mode && !/^(open|trading|continuous)/i.test(String(mode))) out.push(['warn chart-mode', 'market mode: ' + mode]); }
     // A silent tape while open (F06.06, TradeDesk's inference; series.ts silentTapeHalt): stated as an inference, never the exchange's state.
     if (i === this.bars.length - 1 && st && st.state === 'open') { const h = silentTapeHalt(s.tape, this.clock(), st.state, { cancelFlag: FLAG.CANCELLED }); if (h) out.push(['warn chart-halt', 'no prints for ' + h.silentSec + ' s while open (usually every ' + +h.medianGapSec.toFixed(2) + ' s) — possibly halted (inferred from a silent tape; not the exchange\'s state)']); }
-    if (this.regimeShown()) { const r = this.regimeNow(); if (r) out.push(['dim chart-regime', r.label]); }
+    if (this.regimeShown()) { const r = this.regimeNow(); if (r && r.label) out.push(['dim chart-regime', r.label]); }
     for (const n of this.historyNotes) out.push(['dim chart-adjusted', n]);
     if (this.config.historyPrecision === 'tick') for (const n of this.tickNotes) out.push(['dim chart-tick-history', n]);
     return out;

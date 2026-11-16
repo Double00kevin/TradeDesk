@@ -250,13 +250,18 @@ export function gammaFeatureState(matrix, gex = null) {
  */
 export function regimeUnavailableText(matrix) {
   const d = matrix?.get?.('depth'); if (!d) return null;
-  const schwabBooks = 'TD Regime: not available on Schwab books — every one-second snapshot replaces the whole book, and the regime starts over at each replacement; the heatmap still draws the snapshots.';
+  const schwabBooks = REGIME_SCHWAB_BOOKS_TEXT;
   if (matrix.recordedFrom === 'schwab' && matrix.asset !== 'index' && matrix.asset !== 'future' && matrix.asset !== 'forex') return schwabBooks; // a Schwab recording holds the same snapshots (QI lines): the same restarts on replay
   if (matrix.recordedFrom || String(matrix.source || '').startsWith('replay-')) return null;
   if (d.state === 'conditional' && d.reason.startsWith(SCHWAB_BOOK_LABEL)) return schwabBooks;
   if (d.state === 'no') return 'Heatmap: not fed on this source — ' + d.reason;
   return null;
 }
+/**
+ * The Schwab-books reason. Since 2026-11-16 (Kevin) the chart's status line does not show it — it shows no regime text at all
+ * in that case; the hover over the TD Regime strip still gives it (chart.ts regimeNow).
+ */
+export const REGIME_SCHWAB_BOOKS_TEXT = 'TD Regime: not available on Schwab books — every one-second snapshot replaces the whole book, and the regime starts over at each replacement; the heatmap still draws the snapshots.';
 /** Compact capability letters for tables: T trades, S side, Q quotes, D depth, M MBO, H history, G Greeks/OI; lower case = conditional. */
 export function capabilityCode(matrix) {
   return [['trades', 'T'], ['side', 'S'], ['quotes', 'Q'], ['depth', 'D'], ['mbo', 'M'], ['barHistory', 'H'], ['greeksOI', 'G']].map(([k, c]) => {
