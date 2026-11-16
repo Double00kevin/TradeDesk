@@ -24,7 +24,7 @@ import { derivedRoot } from './seek-index.mjs';
  * engine changes can never resume from state built by older code. tests/desk-replay-engine-lock.test.mjs fails when a
  * replay-state source changes without a new entry here: add the new version and its fingerprint (the test prints it).
  */
-export const REPLAY_ENGINE_VERSION = 23;
+export const REPLAY_ENGINE_VERSION = 24;
 export const REPLAY_ENGINE_HISTORY = {
   1: 'a868ac06640e3592972e03f266b803155becf22675e850fd59c7f18bd40b95eb', // Oct 16: replay signals on recorded receive time (item 2), per-instrument positions (item 4)
   2: '35b0a1406ee03ba0f014e2db9a39eaead31c692aea52235666cf14ad931d1408', // Oct 16: heat sampling skips MBO levels inside the MBP range (item 5; digest-identical)
@@ -48,6 +48,7 @@ export const REPLAY_ENGINE_HISTORY = {
   21: '03b734e412d320a4eeebbfc1e6d2832a3ef05f2c2ddb49536daa7ceda59bcdc5', // Nov 3 (feat/schwab-futures): a fresh replay market of a Schwab future outside the desk's table starts from the tick and point value the desk kept (seedInstrument); same replay results for everything else
   22: 'cb0f259ab23fd30f0d9b2bbcd6badac716eac8e3157eb5789c279120b3417eda', // Nov 4 (feat/schwab-forex): currency pairs: an FX session table and a price grid by rule; same replay results for everything else
   23: '463717b5abf78922dc8060674817d387bbfcac3db7c34bbab6268a1937b582f4', // Nov 16 (fix/stock-volume-and-image-books): a market's one-minute bar volumes (MB) go to the browser (snapshot minuteVolume, flush minutes); same replay results for markets without them
+  24: '0c5f48f62aa36e48b89326d05af7b7e7829be6f76bd9cdfde58196c9ffc52397', // Nov 16 (fix/stock-volume-and-image-books): a book that arrives as whole images (Schwab; IMAGE_BOOK_SOURCES): a routine image counts as book activity (heat column e) and only the first after a subscription, stop, gap or empty book marks the column (i); same replay results for every other source
   18: '773a005538b204ebdfe9e231aabdd6c3517718af36ff7f000d1eea665b02dfef', // Oct 24 (fix/book-warmup-chain): the books at a fresh replay market's range start are those a replay run through from the latest image would hold — carried over from the day keyframes whenever one serves (the latest day keyframe before the range start of its own UTC day or of the instrument's previous recorded day, ≤ 3 days back; proven seed, warm books, unchanged recording, same price grid) plus the book lines from there (book-warmup.mjs; docs/LIVE_PROTOCOL.md#book-warmup-chain), else from the latest image in the 24 h window (v17), else cold. Results change where v17 was cold (now ready) and, with a day keyframe at hand, where an order rested across a resubscription image (it keeps its first-seen time / largest size, as run through); levels, orders and sizes are those v17 gave wherever v17 had an image. Every warm-up notes its outcome in the read identity (derived entries; a warm-up that found no day keyframe is refused once one appears where it looked); checkpoint.mjs decodeFields (only the books' parts of a keyframe)
 };
 /** Files (and DeskService methods) that define replay state, fingerprinted by the lock test. */

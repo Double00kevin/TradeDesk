@@ -45,7 +45,7 @@ import { LabelSpace, markGlyph, markPaths, markShape, fitLabelX, glyphBox, GLYPH
 import { legLabel } from '../../core/ownstudies.mjs';
 import { volumeSeries, minuteVolumeBars } from '../../core/volumestudy.mjs';
 import { onBandGrid } from '../../core/reference.mjs';
-import { featureState, gammaFeatureState, regimeUnavailableText, REGIME_SCHWAB_BOOKS_TEXT } from '../../core/capabilities.mjs';
+import { featureState, gammaFeatureState, regimeUnavailableText, regimeBookNote } from '../../core/capabilities.mjs';
 import { mboSeries, mboNeedsBook, MBO_REASON } from '../../core/rule-inputs.mjs';
 import { OWN_STUDIES } from '../../core/ownstudies.mjs';
 import { confirmedSnapshot, diffSnapshots, applyRevisions, type Snapshot, type Revisions } from './revisions';
@@ -1427,20 +1427,19 @@ export class Chart {
     const s = this.store; if (!s) return null;
     const r = regimeOf(s), ds = regimeDisplayOf(s, this.regimeClockUs() / 1000, r);
     if (r.pending) this.dirty = true; // a long session is applied over several frames
-    // On a source whose depth is not a continuous feed the regime can read "no data" for ever (Schwab's one-second book
-    // snapshots each restart it as a new image): the readout says why instead of "Regime: no data (gap)" (Monday Nov 2
-    // item 12). Only while the regime genuinely has no data: a regime that forms — including the range-only regime a
-    // trade-only feed classifies from its prints without any depth — is shown as such (Codex, PR #129).
-    // A replay with no heat column at all keeps its coverage label ("no depth recorded"): a Schwab recording from before the books were recorded holds none.
-    const noCols = !s.coarse.length && !s.fine.length, replay = s.id.startsWith('replay-');
-    // Only when the regime has no data for a feed reason: book mode (every Schwab snapshot restarts it) or no print at all; a
-    // print-less minute on a trade-only feed keeps the regime's own "no data (gap) · range only" label.
-    const feed = ds.state === REGIME_STATES.NO_DATA && (r.mode === 'book' || !s.tape.length) && !(noCols && replay) ? regimeUnavailableText(this.host.capabilities?.() ?? null) : null;
-    // The Schwab-books sentence is not shown on the chart (Kevin, 2026-11-16): the status line then carries no regime text at
-    // all (label ''), nothing in its place. Only the hover over the regime strip still gives the reason (hover).
-    const quiet = feed === REGIME_SCHWAB_BOOKS_TEXT;
-    const label = quiet ? '' : (feed ?? regimeDisplayText(ds, ms => this.timeLabel(ms * 1000, 60))) + (r.mode === 'range' && !feed ? ' · range only (no book)' : '');
-    return { r, ds, label, hover: quiet ? feed! : label, digest: { state: ds.state, regime: r.regime, lastConfirmed: ds.lastConfirmed, lastConfirmedAt: ds.lastConfirmedAt, provisional: r.provisional, mode: r.mode, minutes: r.minutes.length, last: r.last ? { start: r.last.start, cls: r.last.cls, status: r.last.status } : null } };
+    // On a source with no market by price at all the regime can read "no data" for ever: the readout says why instead of
+    // "Regime: no data (gap)" (Monday Nov 2 item 12). Only while the regime genuinely has no data: a regime that forms —
+    // including the range-only regime a trade-only feed classifies from its prints without any depth — is shown as such
+    // (Codex, PR #129). A replay with no heat column at all keeps its coverage label ("no depth recorded").
+    const noCols = !s.coarse.length && !s.fine.length, replay = s.id.startsWith('replay-'), caps = this.host.capabilities?.() ?? null;
+    // Only when the regime has no data for a feed reason: book mode or no print at all; a print-less minute on a trade-only
+    // feed keeps the regime's own "no data (gap) · range only" label.
+    const feed = ds.state === REGIME_STATES.NO_DATA && (r.mode === 'book' || !s.tape.length) && !(noCols && replay) ? regimeUnavailableText(caps) : null;
+    const label = (feed ?? regimeDisplayText(ds, ms => this.timeLabel(ms * 1000, 60))) + (r.mode === 'range' && !feed ? ' · range only (no book)' : '');
+    // A book that arrives as one snapshot a second (the Schwab books; 2026-11-16: the regime forms on them): the hover over the
+    // strip adds what the regime is measured from there. The status line stays the regime's own label.
+    const note = r.mode === 'book' ? regimeBookNote(caps) : null;
+    return { r, ds, label, hover: note ? label + ' — ' + note : label, digest: { state: ds.state, regime: r.regime, lastConfirmed: ds.lastConfirmed, lastConfirmedAt: ds.lastConfirmedAt, provisional: r.provisional, mode: r.mode, minutes: r.minutes.length, last: r.last ? { start: r.last.start, cls: r.last.cls, status: r.last.status } : null } };
   }
   /**
    * The TD Regime strip (E20 "Drawn"; docs/HEATMAP.md#regime): one cell per completed minute in its own band directly under

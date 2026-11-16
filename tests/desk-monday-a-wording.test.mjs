@@ -10,7 +10,7 @@ import './helpers/ts.mjs';
 import { installFakeDom } from './helpers/fake-dom.mjs';
 import { Tape } from '../src/core/tape.mjs';
 import { segmentStart } from '../src/core/session.mjs';
-import { capabilityMatrix, declareSourceCapabilities, featureState, gammaFeatureState, regimeUnavailableText, FEATURES } from '../src/core/capabilities.mjs';
+import { capabilityMatrix, declareSourceCapabilities, featureState, gammaFeatureState, regimeUnavailableText, regimeBookNote, FEATURES } from '../src/core/capabilities.mjs';
 
 // A source that sends trades but no depth and no option data (an adapter could): declared here, since no built-in source is like this.
 declareSourceCapabilities('tradeonly', {
@@ -225,21 +225,26 @@ test('item 10: wrapLines splits at spaces into at most two lines and cuts the se
 // columns from it): every one-second Schwab snapshot is a new book image, and the TD Regime tracker restarts on an image column
 // (core/regime.mjs applyColumn: "a book image … the minute is no data"), so the regime can never form — "no data (gap)" for ever.
 
-test('item 12: the depth row decides the sentence — Schwab snapshot books: the regime restarts on every image; no depth at all: not fed; continuous, synthetic, unknown or replay: none', () => {
+test('item 12: the depth row decides the sentence — no depth at all: not fed; Schwab snapshot books (2026-11-16: the regime forms on them), continuous, synthetic, unknown or replay: none', () => {
   const schwabBooks = capabilityMatrix('schwab', SPY, { level2: true, book: 'ready', books: { Q: { state: 'live', snapshots: 10, gapMs: 1000, levels: [8, 9] } } });
   assert.equal(schwabBooks.get('depth').state, 'conditional');
-  assert.equal(regimeUnavailableText(schwabBooks), 'TD Regime: not available on Schwab books — every one-second snapshot replaces the whole book, and the regime starts over at each replacement; the heatmap still draws the snapshots.');
+  // 2026-11-16: the hub no longer treats each one-second Schwab snapshot as a rebuild, so the regime is available there; the
+  // strip's hover says what it is measured from (regimeBookNote), on the live books and on a recording of them alike.
+  const note = 'Measured from Schwab\'s NYSE and Nasdaq books, which arrive as one snapshot a second (not the whole market): depth is what those two books show near the price, and book speed is the number of price levels that changed from one snapshot to the next.';
+  assert.equal(regimeUnavailableText(schwabBooks), null); assert.equal(regimeBookNote(schwabBooks), note);
+  assert.equal(regimeBookNote(capabilityMatrix('replay-1', SPY, {}, 'schwab')), note);
+  for (const other of [capabilityMatrix('rithmic', ES, { book: 'ready' }), capabilityMatrix('replay-1', ES, {}, 'rithmic'), capabilityMatrix('sim', ES, {}), capabilityMatrix('schwab', SPY, {}), capabilityMatrix('schwab', SPY, { level2: false }), capabilityMatrix('tradeonly', SPCX, {}), null]) assert.equal(regimeBookNote(other), null);
   assert.equal(regimeUnavailableText(capabilityMatrix('tradeonly', SPCX, {})), 'Heatmap: not fed on this source — This source has no market by price: no DOM, heatmap or absorption signal on this source.');
   assert.equal(regimeUnavailableText(capabilityMatrix('rithmic', ES, {})), null); // entitlement: the book may arrive
   assert.equal(regimeUnavailableText(capabilityMatrix('rithmic', ES, { book: 'ready' })), null);
   assert.equal(regimeUnavailableText(capabilityMatrix('sim', ES, {})), null);
   assert.equal(regimeUnavailableText(capabilityMatrix('schwab', SPY, {})), null); // depth not known yet: no claim
-  assert.equal(regimeUnavailableText(capabilityMatrix('replay-1', SPY, {}, 'schwab')), regimeUnavailableText(schwabBooks)); // a Schwab recording holds the same snapshots: the same restarts on replay
+  assert.equal(regimeUnavailableText(capabilityMatrix('replay-1', SPY, {}, 'schwab')), null); // a Schwab recording replays as live: the regime forms
   assert.equal(regimeUnavailableText(capabilityMatrix('replay-1', ES, {}, 'rithmic')), null); // recorded continuous depth: the coverage label says what the recording holds
   assert.equal(regimeUnavailableText(null), null);
 });
 
-test('item 12 on the heatmap chart: Schwab SPY with one image column a second shows no regime text in the status line (the TD Regime sentence only in the strip hover); the same columns without images form a regime label; the simulator keeps "Regime: …"', async () => {
+test('item 12 on the heatmap chart: Schwab SPY columns as the hub now sends them (no image mark on the routine snapshots) form a regime label, with what it is measured from in the strip hover; a book rebuilt at every column still reads "no data (gap)"; the simulator keeps "Regime: …"', async () => {
   const m = capabilityMatrix('schwab', SPY, { level2: true, book: 'ready' });
   const { readHeatSettings } = await import('../src/core/heat-view.mjs');
   const heat = { ...readHeatSettings({ enabled: true }).settings, enabled: true, regime: true };
@@ -249,19 +254,19 @@ test('item 12 on the heatmap chart: Schwab SPY with one image column a second sh
     store: { coarse: cols, coarseBase: 0, coarseRes: 2000 }, host: { capabilities: () => mx, dataClockUs: () => (cols[cols.length - 1].t + 500) * 1000 } });
   const { c } = await open(columns(true), m);
   for (let i = 0; i < 4; i++) redraw(c); // a long column run is applied over several frames
-  const want = 'TD Regime: not available on Schwab books — every one-second snapshot replaces the whole book, and the regime starts over at each replacement; the heatmap still draws the snapshots.';
-  assert.equal(c.regimeNow().ds.state, 'NO DATA'); // the live condition: restarted by every image
-  // Kevin, 2026-11-16: the sentence is no longer shown on the chart, and nothing is shown in its place — no regime text in the
-  // status line at all (not the sentence, not "Regime: no data"). Only the hover over the regime strip still gives the reason.
-  assert.equal(c.regimeNow().label, ''); assert.equal(c.regimeNow().hover, want);
-  const spans = c.markerSpans(c.bars.length - 1);
-  assert.deepEqual(spans.filter(([k]) => k === 'dim chart-regime'), []);
-  assert.ok(!spans.some(([, t]) => /Schwab books|^Regime: no data/.test(String(t))));
-  assert.equal(JSON.parse(c.canvas.dataset.regimeStrip).label, '');
-  // The same Schwab market with columns that carry no image: the regime tracker works, and its own label is shown.
+  // A book that really is rebuilt at every column (an image mark on each): the regime restarts each time and says so in its own
+  // words. Before 2026-11-16 the hub marked every one-second Schwab snapshot like this, and the chart wrote "not available on
+  // Schwab books" (later nothing) instead; that sentence is gone with its cause.
+  assert.equal(c.regimeNow().ds.state, 'NO DATA');
+  assert.equal(c.regimeNow().label, 'Regime: no data (gap)');
+  assert.ok(!c.markerSpans(c.bars.length - 1).some(([, t]) => /not available on Schwab books/.test(String(t))));
+  // The Schwab market as the hub now samples it — no image mark on the routine snapshots: the regime tracker works, its own
+  // label is in the status line, and the strip's hover adds what it is measured from.
   const { c: n } = await open(columns(false), m);
   for (let i = 0; i < 4; i++) redraw(n);
   assert.notEqual(n.regimeNow().ds.state, 'NO DATA'); assert.match(n.regimeNow().label, /^Regime/);
+  assert.deepEqual(n.markerSpans(n.bars.length - 1).filter(([k]) => k === 'dim chart-regime').map(([, t]) => t), [n.regimeNow().label]);
+  assert.equal(n.regimeNow().hover, n.regimeNow().label + ' — Measured from Schwab\'s NYSE and Nasdaq books, which arrive as one snapshot a second (not the whole market): depth is what those two books show near the price, and book speed is the number of price levels that changed from one snapshot to the next.');
   // No columns at all: the regime still classifies from the prints (range-only), and that label stands — on a Schwab market
   // before its first snapshot, and on a trade-only source, which never has depth (Codex thread on PR #129: the range-only readout is kept).
   const { c: e } = await chartWith({ inst: SPY, id: 'schwab|US:SPY', trades: [[1, 76265, 0, 0]], config: { style: 'heatmap', spec: { kind: 'time', seconds: 15 }, heatmap: heat }, host: { capabilities: () => m } });
@@ -283,12 +288,12 @@ test('item 12 on the heatmap chart: Schwab SPY with one image column a second sh
   assert.equal(a0.regimeNow().label, 'Heatmap: not fed on this source — This source has no market by price: no DOM, heatmap or absorption signal on this source.');
   const { c: d } = await chartWith({ trades: [[1, 100, 1, 1]], config: { style: 'heatmap', spec: { kind: 'time', seconds: 15 }, heatmap: heat }, host: { capabilities: () => capabilityMatrix('sim', ES, {}) } });
   redraw(d); assert.match(d.regimeNow().label, /^Regime/);
-  // A replay recorded from Schwab: with the recorded snapshot columns the sentence; with no column at all (a recording from before the
-  // books were recorded) the regime label stays, next to the plot's own "no depth recorded" shading.
+  // A replay recorded from Schwab behaves as live: with the snapshot columns the regime's own label and the same hover note; with
+  // no column at all (a recording from before the books were recorded) the regime label stays, next to the plot's own "no depth recorded" shading.
   const rm = capabilityMatrix('replay-1', SPY, {}, 'schwab');
   const { c: rp } = await chartWith({ inst: SPY, id: 'replay-1|US:SPY', trades: [[1, 76265, 0, 0]], config: { style: 'heatmap', spec: { kind: 'time', seconds: 15 }, heatmap: heat },
-    store: { coarse: columns(true), coarseBase: 0, coarseRes: 2000 }, host: { capabilities: () => rm, dataClockUs: () => (t0 + 3 * 60000 - 2000 + 500) * 1000 } });
-  for (let i = 0; i < 4; i++) redraw(rp); assert.equal(rp.regimeNow().label, ''); assert.equal(rp.regimeNow().hover, want); // not shown on the chart either; the hover keeps the reason
+    store: { coarse: columns(false), coarseBase: 0, coarseRes: 2000 }, host: { capabilities: () => rm, dataClockUs: () => (t0 + 3 * 60000 - 2000 + 500) * 1000 } });
+  for (let i = 0; i < 4; i++) redraw(rp); assert.match(rp.regimeNow().label, /^Regime/); assert.notEqual(rp.regimeNow().ds.state, 'NO DATA'); assert.match(rp.regimeNow().hover, / — Measured from Schwab's NYSE and Nasdaq books/);
   const { c: r0 } = await chartWith({ inst: SPY, id: 'replay-1|US:SPY', trades: [[1, 76265, 0, 0]], config: { style: 'heatmap', spec: { kind: 'time', seconds: 15 }, heatmap: heat }, host: { capabilities: () => rm } });
   redraw(r0); assert.match(r0.regimeNow().label, /^Regime/);
 });

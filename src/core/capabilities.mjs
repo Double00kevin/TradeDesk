@@ -242,28 +242,32 @@ export function gammaFeatureState(matrix, gex = null) {
   return featureState(matrix, 'gamma'); // no service answer (not watched): the source's own row, as before
 }
 /**
- * What the heatmap chart's status line says instead of "Regime: no data (gap)" on a source whose depth is not a continuous
- * feed (Monday November 2 item 12). The Schwab books arrive as one snapshot a second; the hub samples heat columns from them
- * (the heatmap draws the snapshots), but every snapshot is a new book image, and the TD Regime tracker restarts on an image
- * column (core/regime.mjs applyColumn), so the regime can never form there. A source with no market by price at all is "not
- * fed". Null when the source delivers (or may deliver) continuous depth (yes, entitlement, synthetic), when its depth is not
- * known yet, and for a replay, whose coverage label ("no depth recorded") already says what the recording holds.
+ * What the heatmap chart's status line says instead of "Regime: no data (gap)" on a source with no market by price at all:
+ * "not fed" (Monday November 2 item 12). Null when the source delivers (or may deliver) depth (yes, entitlement, conditional,
+ * synthetic), when its depth is not known yet, and for a replay, whose coverage label ("no depth recorded") already says
+ * what the recording holds. The Schwab books are no longer a case here (2026-11-16): the hub treats their one-second
+ * snapshots as the book's ordinary updates, not as rebuilds (server/desk/market.mjs IMAGE_BOOK_SOURCES), so the TD Regime
+ * forms on them; regimeBookNote says what it is measured from.
  * @param {ReturnType<typeof capabilityMatrix> | null | undefined} matrix
  */
 export function regimeUnavailableText(matrix) {
   const d = matrix?.get?.('depth'); if (!d) return null;
-  const schwabBooks = REGIME_SCHWAB_BOOKS_TEXT;
-  if (matrix.recordedFrom === 'schwab' && matrix.asset !== 'index' && matrix.asset !== 'future' && matrix.asset !== 'forex') return schwabBooks; // a Schwab recording holds the same snapshots (QI lines): the same restarts on replay
   if (matrix.recordedFrom || String(matrix.source || '').startsWith('replay-')) return null;
-  if (d.state === 'conditional' && d.reason.startsWith(SCHWAB_BOOK_LABEL)) return schwabBooks;
   if (d.state === 'no') return 'Heatmap: not fed on this source — ' + d.reason;
   return null;
 }
 /**
- * The Schwab-books reason. Since 2026-11-16 (Kevin) the chart's status line does not show it — it shows no regime text at all
- * in that case; the hover over the TD Regime strip still gives it (chart.ts regimeNow).
+ * What the TD Regime is measured from on a book that arrives as one whole snapshot a second (the Schwab NYSE and Nasdaq
+ * books, live or recorded): added to the hover over the regime strip, never to the status line. Null on every other book.
+ * @param {ReturnType<typeof capabilityMatrix> | null | undefined} matrix
  */
-export const REGIME_SCHWAB_BOOKS_TEXT = 'TD Regime: not available on Schwab books — every one-second snapshot replaces the whole book, and the regime starts over at each replacement; the heatmap still draws the snapshots.';
+export function regimeBookNote(matrix) {
+  const d = matrix?.get?.('depth'); if (!d) return null;
+  const stock = matrix.asset !== 'index' && matrix.asset !== 'future' && matrix.asset !== 'forex';
+  const live = d.state === 'conditional' && d.reason.startsWith(SCHWAB_BOOK_LABEL), recorded = matrix.recordedFrom === 'schwab' && stock;
+  return live || recorded ? REGIME_SNAPSHOT_BOOK_NOTE : null;
+}
+export const REGIME_SNAPSHOT_BOOK_NOTE = 'Measured from Schwab\'s NYSE and Nasdaq books, which arrive as one snapshot a second (not the whole market): depth is what those two books show near the price, and book speed is the number of price levels that changed from one snapshot to the next.';
 /** Compact capability letters for tables: T trades, S side, Q quotes, D depth, M MBO, H history, G Greeks/OI; lower case = conditional. */
 export function capabilityCode(matrix) {
   return [['trades', 'T'], ['side', 'S'], ['quotes', 'Q'], ['depth', 'D'], ['mbo', 'M'], ['barHistory', 'H'], ['greeksOI', 'G']].map(([k, c]) => {

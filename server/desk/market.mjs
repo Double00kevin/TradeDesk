@@ -22,6 +22,21 @@ export const FINE_MS = 250, COARSE_MS = 2000, FINE_KEEP = 4 * 60 * 30; // 30 min
 const SIDE = { B: 1, S: -1 };
 
 /**
+ * Sources whose market-by-price book arrives as periodic whole images ('QI', about one a second) and never as level updates
+ * ('Q'): Schwab's NYSE and Nasdaq books. On these an image is the book's ordinary update, not a rebuild (Market.apply 'QI').
+ * Every other source (Rithmic, the simulator, adapters) sends an image and then level updates: there each image is a rebuild.
+ * Another snapshot source is added here.
+ */
+export const IMAGE_BOOK_SOURCES = new Set(['schwab']);
+/** Levels whose size differs between two sides' maps (tick → size): changed, added or removed. */
+function changedLevels(before, after) {
+  let n = 0;
+  for (const [tick, size] of after) if (before.get(tick) !== size) n++;
+  for (const tick of before.keys()) if (!after.has(tick)) n++;
+  return n;
+}
+
+/**
  * How a market is copied for a checkpoint: closures are left out (wire() re-creates them);
  * finished heat columns are shared, not copied (a column is never changed once its sample is
  * taken); a tape's typed arrays are copied up to its length (at least 64), not its capacity.
@@ -179,7 +194,20 @@ export class Market {
         this.quoteLine(m);
         return true;
       }
-      case 'QI': if (this.quoteImage(m, true)) this.markImage(1); return true;
+      case 'QI': {
+        if (!this.imageBook()) { if (this.quoteImage(m, true)) this.markImage(1); return true; } // image, then level updates: every image is a rebuild
+        // A book that arrives as periodic whole images (IMAGE_BOOK_SOURCES): only the first image after a subscription, a source
+        // stop or a feed gap (bookWait), or onto a book that held nothing (not ready, or emptied by the source's "book gone"
+        // image), is a restart. Every other image is the book's ordinary update: it counts as book activity — one event per
+        // level whose size changed since the previous image, at least one — so the heat columns' speed `e` is not 0 while images
+        // keep arriving, and no column is marked `i`. A book that stops sends no image: `e` stays 0 and the stale rule applies.
+        const restart = this.bookWait != null || this.book.state !== 'ready' || (!this.book.bids.size && !this.book.asks.size);
+        const before = restart ? null : [new Map(this.book.bids), new Map(this.book.asks)];
+        if (!this.quoteImage(m, true)) return true;
+        if (restart) { this.markImage(1); this.bookEvents++; }
+        else this.bookEvents += Math.max(1, changedLevels(before[0], this.book.bids) + changedLevels(before[1], this.book.asks));
+        return true;
+      }
       case 'QE': return false;
       case 'D': {
         this.counters.dbo++; if (m[10] !== 'I') this.bookEvents++;
@@ -295,6 +323,12 @@ export class Market {
    * rebuild"; hub2 item 3). The flags are market state (kept in checkpoints), so a replay marks the same columns however reached.
    */
   markImage(bit) { this.imageFine = (this.imageFine || 0) | bit; this.imageCoarse = (this.imageCoarse || 0) | bit; }
+  /**
+   * Whether this market's price book arrives as periodic whole images with no level updates between them (IMAGE_BOOK_SOURCES).
+   * Read from `source`, which every path sets before the first line — a live subscription, a replay (its recorded source), a
+   * replay worker — and which a saved state carries, so live and replay decide alike.
+   */
+  imageBook() { return IMAGE_BOOK_SOURCES.has(this.source); }
   /** Store a provider session value with the session its own timestamp places it in. */
   sessionValue(field, value, timeUs) {
     const ms = timeUs > 0 ? timeUs / 1000 : null;
