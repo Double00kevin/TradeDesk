@@ -63,7 +63,7 @@ Defaults; Kevin may change them to match his thinkorswim studies.
 | Premarket prep | Gappers, premarket volume, key levels, Kevin's plan | Prep panel exists (prior-session levels + plan notes); gappers come from thinkorswim |
 | News, filings, calendars | Headlines, SEC filings, halts, economic and earnings calendars | Four panels built (2026-11-14), free sources plus Alpaca live. Sounds only for Kevin's own stocks and before a high-importance release. No released numbers |
 | Journal | Trades, P/L, review notes | Built |
-| AI wingman | On request, an AI reads the desk and talks it through against Kevin's own rules. Claude through a connector; Grok through the same read-only summary | **Planned** (2026-11-15), see [NOTES.md](NOTES.md). No order tools, ever |
+| AI wingman | On request, an AI reads the desk and talks it through against Kevin's own rules. Claude through a connector; Grok through the same read-only summary | **Built** (2026-11-15); in real-session trial, see [NOTES.md](NOTES.md). No order tools, ever |
 
 The trade widgets are built; see [NOTES.md](NOTES.md).
 
