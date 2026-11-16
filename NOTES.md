@@ -26,7 +26,7 @@ Rewrite this page in place. Keep it under 700 words. Claude trims it at the end 
 - Working habits: one build per conversation; Claude leads, helpers do bounded pieces; every change reported with what was checked and not. Claude acts only when Kevin messages it. Scheduled (2026-11-16): read-only desk check, weekdays 5:45 AM CT, if the Claude app is open.
 - Chart gamma levels (2026-11-11): NQ from QQQ, ES from SPY, always; NDX/SPX route off.
 - Themes (2026-11-12): one fund per theme; Kevin’s own stock baskets later, quantum first.
-- Alpaca live headlines (2026-11-15): seventh News source, free, always connected, silent; keys in `.env.alpaca`. 2026-11-16: its live connection seems to deliver nothing; headlines come from the two-minute check (to investigate).
+- Alpaca live headlines (2026-11-15): seventh News source, free, always connected, silent; keys in `.env.alpaca`. 2026-11-16: a stricter check was backed out, evidence mixed; the log's `Alpaca arrivals` line now counts arrivals.
 - Journal (2026-11-15): live trades will come from Schwab positions and fills, read-only (reader built; panel not yet); the evening CSV stays for history ([formats](docs/JOURNAL.md#presets); its thinkorswim preset has never seen a real file).
 
 ## Next (each starts with a planning talk)
