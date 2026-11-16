@@ -26,13 +26,13 @@ Rewrite this page in place. Keep it under 700 words. Claude trims it at the end 
 - Working habits: one build per conversation; Claude leads, helpers do bounded pieces; every change reported with what was checked and not. Claude acts only when Kevin messages it. Scheduled (2026-11-16): read-only desk check, weekdays 5:45 AM CT, if the Claude app is open.
 - Chart gamma levels (2026-11-11): NQ from QQQ, ES from SPY, always; NDX/SPX route off.
 - Themes (2026-11-12): one fund per theme; Kevin’s own stock baskets later, quantum first.
-- Alpaca live headlines (2026-11-15): seventh News source, free, always connected, silent; keys in `.env.alpaca`. Counted 2026-11-16: a third never come live, so a one-minute check brings them; reconnects only after 10 silent minutes.
+- Alpaca live headlines (2026-11-15): seventh News source, free, always connected, silent; keys in `.env.alpaca`. A one-minute check brings the third that never come live (2026-11-16).
 - Journal (2026-11-15): live trades will come from Schwab positions and fills, read-only (reader built; panel not yet); the evening CSV stays for history ([formats](docs/JOURNAL.md#presets); its thinkorswim preset has never seen a real file).
 
 ## Next (each starts with a planning talk)
 
 1. **Watch panels.** Open: the exchange calendar ends 2028-01-02 (crypto futures 2027-01-03; 2027 times not yet re-read against CME's page); Nasdaq VOLD shows "bad data" (Schwab's up volume is junk; estimate undecided).
-2. **News, filings, halts, calendars.** First live week from 2026-11-16. News sounds only for press releases on Kevin's stocks; Benzinga's feed and FinancialJuice stay off. The DayTradingStrategies scanner stays in the browser. Stock Trader Network's X posts are hidden. X Squawk benched (2026-11-15): 20 accounts and token in `.env.x*`; weekdays 5:00 AM to 7:00 PM CT, about $21/mo; never passed to an AI.
+2. **News, filings, halts, calendars.** Left as is (Kevin, 2026-11-16): no more news work unless he asks. News sounds only for press releases on Kevin's stocks; Benzinga's feed and FinancialJuice stay off. The DayTradingStrategies scanner stays in the browser. Stock Trader Network's X posts are hidden. X Squawk benched (2026-11-15): 20 accounts and token in `.env.x*`; weekdays 5:00 AM to 7:00 PM CT, about $21/mo; never passed to an AI.
 3. **Stock card.** In trial.
 4. **AI wingman.** On request, against Kevin's rules file (`runtime/desk/kevin-rules.md`); no balances, account numbers or X posts. Built 2026-11-15 ([views, connector](docs/SNAPSHOT_API.md#desk-views-view-the-ai-wingman-kevin-2026-11-15)): the summary covers every panel, his rules and share size; Schwab positions and fills, his trading account only (reads, never orders); Claude reads it through `scripts/desk/wingman-mcp.mjs`, Grok the same address. A first positions ask waits up to 8 s for a fresh read. Shelved (Kevin, 2026-11-15): the desk checking his setup checklists; asking Rithmic (only matters for futures). Later, if asked: gapper ranking, dilution detail.
 - Later: premarket high/low chart lines; event times on charts (shelved 2026-11-14; all futures and stocks when built); Kevin's small desk tweaks.
