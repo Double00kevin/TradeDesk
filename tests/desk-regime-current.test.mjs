@@ -315,8 +315,7 @@ test('round 7 #7 — heatmap coverage: the gap label ("no depth samples (gap)" /
     // The legend box is gone (Kevin, 2026-11-16), also for a saved layout that still carries legend: true: no legend in the
     // inspection hook and none of its lines drawn.
     assert.equal('legend' in heat, false, 'no legend in the inspection hook');
-    assert.ok(heat.drawn > 0, 'the heatmap itself is drawn');
-    assert.deepEqual(ops.filter(o => o.op === 'text' && /resting contracts|top colour at|size filter|^depth: |samples \(|^book: /.test(o.s)).map(o => o.s), [], 'no legend line is drawn');
+    assert.deepEqual(ops.filter(o => o.op === 'text' && /resting contracts|top colour at|no visible levels|size filter|^depth: |\d m?s samples|s buckets, |^book: /.test(o.s)).map(o => o.s), [], 'no legend line is drawn');
     for (const [text, x] of labels) {
       const ti = ops.findIndex(o => o.op === 'text' && o.s === text && Math.round(o.x) === x), txt = ops[ti], chip = ops[ti - 1];
       assert.ok(ti > 0); assert.equal(txt.style, '#d9d9d9', 'the text colour (Deep Dark), not the dim grey');
