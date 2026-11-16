@@ -73,7 +73,7 @@ function world({ keys = { key: 'PKTEST', secret: 'sec' }, latest = () => ({ news
     fetch: async (url, o) => { w.calls.push({ url, headers: o.headers }); const body = w.latest(); return typeof body === 'number' ? { ok: false, status: body } : { ok: true, status: 200, json: async () => body }; },
     setTimer: (fn, ms) => { const t = { fn, ms, on: true }; w.timers.push(t); return t; }, clearTimer: t => { if (t) t.on = false; },
   });
-  w.fire = async ms => { const t = w.timers.find(x => x.on && x.ms === ms); assert.ok(t, 'a timer of ' + ms + ' ms is waiting'); t.on = false; t.fn(); await settle(); };
+  w.fire = async ms => { const t = w.timers.findLast(x => x.on && x.ms === ms); assert.ok(t, 'a timer of ' + ms + ' ms is waiting'); t.on = false; t.fn(); await settle(); };
   w.signIn = async () => { const s = w.sockets.at(-1); s.say({ T: 'success', msg: 'connected' }); s.say({ T: 'success', msg: 'authenticated' }); s.say({ T: 'subscription', news: ['*'] }); await settle(); return s; };
   return w;
 }
@@ -103,15 +103,33 @@ test('a lost connection is tried again after 5 s, then 10 s; refused keys wait 1
   w.news.stop();
 });
 
-test('every two minutes the latest headlines are asked again; one the connection never sent means a new connection', async () => {
+test('every minute the latest headlines are asked again and handed on at once, without a word in the log; one under 30 s old is left to the connection', async () => {
+  const w = world({ latest: () => SAMPLE }); w.news.start(); await settle(); await w.signIn(); const said = w.logs.length;
+  w.fresh = 2; w.clock.now += 60e3; await w.fire(60e3); assert.equal(w.calls.length, 2); assert.deepEqual([w.items.at(-1).list.length, w.items.at(-1).live], [4, false], 'handed to the desk straight away');
+  assert.deepEqual(w.news.arrivals.check, { asked: 1, fresh: 2, last: SAMPLED + 60e3 }); assert.equal(w.logs.length, said, 'the finds are counted for the 30-minute line, not logged one by one'); assert.equal(w.sockets.length, 1, 'the connection stays');
+  w.clock.now = Date.parse('2026-11-13T19:54:20Z'); w.fresh = 0; await w.fire(60e3);
+  assert.deepEqual(w.items.at(-1).list.map(x => x.id), [900000003, 900000002, 900000001], 'a headline under 30 s old may still be on its way');
+  w.latest = () => 500; await w.fire(60e3); assert.ok(w.logs.some(t => /latest headlines not read: http 500/.test(t))); assert.equal(w.states.at(-1)[0], 'ok', 'a failed check alone does not mark the source');
+  w.news.stop();
+});
+
+test('the check bringing headlines first does not mean a new connection while live headlines keep arriving', async () => {
+  const w = world({ latest: () => SAMPLE }); w.news.start(); await settle(); const s = await w.signIn(); w.fresh = 1;
+  for (let i = 0; i < 15; i++) { s.say({ T: 'n', id: i }); w.clock.now += 60e3; await w.fire(60e3); }
+  assert.equal(w.news.arrivals.check.fresh, 15); assert.deepEqual([w.sockets.length, s.closed, w.news.arrivals.replaced], [1, false, 0]); assert.equal(w.logs.some(t => /new connection|missed/.test(t)), false);
+  w.news.stop();
+});
+
+test('a live connection silent for 10 minutes while the check brings headlines is replaced, at most once per 10 minutes; a quiet market is not a dead connection', async () => {
   const w = world({ latest: () => SAMPLE }); w.news.start(); await settle(); await w.signIn();
-  w.clock.now += 120e3; await w.fire(120e3); assert.equal(w.calls.length, 2); assert.equal(w.sockets.length, 1, 'nothing missed: the connection stays');
-  w.fresh = 1; w.clock.now += 120e3; await w.fire(120e3);
-  assert.ok(w.logs.some(t => /missed 1 headline/.test(t))); assert.equal(w.sockets.length, 2, 'a new connection is opened'); assert.equal(w.sockets[0].closed, true);
-  await w.signIn(); w.clock.now += 120e3; await w.fire(120e3); assert.equal(w.sockets.length, 2, 'not again within 10 minutes');
-  w.clock.now = Date.parse('2026-11-13T19:54:20Z'); w.fresh = 0; w.latest = () => SAMPLE; await w.fire(120e3);
-  assert.deepEqual(w.items.at(-1).list.map(x => x.id), [900000003, 900000002, 900000001], 'a headline under 30 s old may still be on its way: not counted as missed');
-  w.latest = () => 500; await w.fire(120e3); assert.ok(w.logs.some(t => /latest headlines not read: http 500/.test(t))); assert.equal(w.states.at(-1)[0], 'ok', 'a failed check alone does not mark the source');
+  const minutes = async n => { for (let i = 0; i < n; i++) { w.clock.now += 60e3; await w.fire(60e3); } };
+  await minutes(12); assert.equal(w.sockets.length, 1, 'nothing live and nothing from the check either: just quiet');
+  w.fresh = 1; await minutes(1); assert.equal(w.sockets.length, 2, 'silent 13 minutes and the check brought one: a new connection'); assert.equal(w.sockets[0].closed, true);
+  assert.equal(w.logs.filter(t => t === '[news] Alpaca live headlines: the connection sent no headline for 13 min while the check brought some; opening a new connection').length, 1);
+  await w.signIn(); await minutes(9); assert.deepEqual([w.sockets.length, w.news.arrivals.replaced], [2, 1], 'still silent, the check still finding: not again within 10 minutes');
+  await minutes(1); assert.deepEqual([w.sockets.length, w.news.arrivals.replaced, w.sockets[1].closed], [3, 2, true], 'ten minutes on, still dead: replaced again');
+  // A find from before the silence does not count: one live headline, then 11 quiet minutes with the check finding nothing.
+  const s = await w.signIn(); s.say({ T: 'n', id: 1 }); w.fresh = 0; await minutes(11); assert.equal(w.sockets.length, 3);
   w.news.stop();
 });
 
@@ -133,11 +151,10 @@ test('it counts how each headline arrived: live, first by the fill, first by the
   // Frames that cannot be read are counted, not handed on; a frame that is not text but reads as JSON is understood.
   const handed = w.items.length; s.onmessage({ data: 'not json' }); s.onmessage({ data: new Blob(['[]']) }); s.onmessage({ data: new TextEncoder().encode('[{"T":"x"}]').buffer });
   assert.deepEqual([a.frames, a.unread, a.notText, a.unreadKind, a.unreadLast, w.items.length], [7, 2, 2, 'not text: Blob', SAMPLED, handed]);
-  // The two-minute check first brings two; a new connection follows (the rule as it was), and its fill brings nothing new.
-  w.clock.now += 120e3; await w.fire(120e3); assert.deepEqual(a.check, { asked: 1, fresh: 2, last: SAMPLED + 120e3 }); assert.equal(w.sockets.length, 2);
-  w.fresh = 0; await w.signIn(); assert.deepEqual([a.connects, a.fill], [2, { asked: 2, fresh: 3, last: SAMPLED }]);
+  // The one-minute check first brings two; the connection, heard from a minute ago, stays.
+  w.clock.now += 60e3; await w.fire(60e3); assert.deepEqual(a.check, { asked: 1, fresh: 2, last: SAMPLED + 60e3 }); assert.deepEqual([w.sockets.length, a.connects], [1, 1]);
   // One line every 30 minutes, and once more at shutdown.
-  const line = '[news] Alpaca arrivals: in 0 h 30 min, connected 2 time(s); live connection 4 headline(s), 2 new to the desk, last 13:54:19 CT; fill after connecting first brought 3 (asked 2 time(s)), last 13:54:19 CT; two-minute check first brought 2 (asked 1 time(s)), last 13:56:19 CT; live delay 3 timed, median 20 s, largest 78 s; live frames 10, not understood 2 (last 13:54:19 CT, not text: Blob), not text 2';
+  const line = '[news] Alpaca arrivals: in 0 h 30 min, connected 1 time(s), silent connection replaced 0 time(s); live connection 4 headline(s), 2 new to the desk, last 13:54:19 CT; fill after connecting first brought 3 (asked 1 time(s)), last 13:54:19 CT; one-minute check first brought 2 (asked 1 time(s)), last 13:55:19 CT; live delay 3 timed, median 20 s, largest 78 s; live frames 7, not understood 2 (last 13:54:19 CT, not text: Blob), not text 2';
   w.clock.now = SAMPLED + 1800e3; await w.fire(1800e3); assert.equal(w.logs.at(-1), line); assert.ok(w.timers.some(t => t.on && t.ms === 1800e3), 'and again in 30 minutes');
   w.news.stop(); assert.equal(w.logs.filter(t => t === line).length, 2, 'once more at shutdown'); assert.equal(w.timers.some(t => t.on), false);
   assert.equal(w.logs.some(t => /PKTEST|HEADLINETEXT|Zzzt|Sample/.test(t)), false, 'never a key or a headline');
@@ -145,5 +162,5 @@ test('it counts how each headline arrived: live, first by the fill, first by the
 });
 
 test('with nothing arrived the line says so plainly', () => {
-  const w = world(); assert.equal(w.news.arrivalsLine(), '[news] Alpaca arrivals: in 0 h 0 min, connected 0 time(s); live connection 0 headline(s), 0 new to the desk, last never; fill after connecting first brought 0 (asked 0 time(s)), last never; two-minute check first brought 0 (asked 0 time(s)), last never; live delay none timed; live frames 0, not understood 0, not text 0');
+  const w = world(); assert.equal(w.news.arrivalsLine(), '[news] Alpaca arrivals: in 0 h 0 min, connected 0 time(s), silent connection replaced 0 time(s); live connection 0 headline(s), 0 new to the desk, last never; fill after connecting first brought 0 (asked 0 time(s)), last never; one-minute check first brought 0 (asked 0 time(s)), last never; live delay none timed; live frames 0, not understood 0, not text 0');
 });

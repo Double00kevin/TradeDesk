@@ -77,7 +77,7 @@ export class NewsReader {
       mineItems: all.filter(s => s.mine).slice(0, 300), items: all.filter(s => !s.macro && (s.tickers.length || s.feeds.some(f => f !== 'prnewswire'))).slice(0, 300) /* a wire release that names no stock is noise here */, macro: all.filter(s => s.macro).slice(0, 150),
     };
   }
-  /** The live source's line in the snapshot. Its connection is checked every two minutes, so 7 minutes without a good answer is "stale". */
+  /** The live source's line in the snapshot. Its connection is checked every minute, so 7 minutes without a good answer is "stale". */
   streamSource(now) {
     const s = this.src[this.stream.id], live = true;
     return { id: this.stream.id, name: this.stream.name, live, state: s.state === 'ok' && now - s.lastOk > 7 * 60e3 ? 'stale' : s.state, note: s.note, lastOk: s.lastOk || null, items: s.count, delay: delayStats(s.delays) };
